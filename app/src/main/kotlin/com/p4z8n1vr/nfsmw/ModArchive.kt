@@ -215,7 +215,7 @@ internal object ModArchive {
 
     private fun wanted(path: String): Boolean {
         return CarConverter.wanted(path) ||
-            TexturePacks.wanted(path)
+            SunSetResources.wanted(path) || TexturePacks.wanted(path)
     }
 
     @Throws(IOException::class)
@@ -230,6 +230,7 @@ internal object ModArchive {
 
         if (
             TexturePacks.isImage(path) &&
+            !SunSetResources.wanted(path) &&
             !CarConverter.wanted(path)
         ) {
             bytes = TexturePacks.shrink(bytes) ?: return
@@ -282,6 +283,7 @@ internal object ModArchive {
         out: MutableMap<String, File>, spool: File, path: String,
         chunk: Chunk, size: Long, total: LongArray
     ) {
+        SunSetResources.checkSize(path, size)
         if (!TexturePacks.isTexWizardBin(path)) {
             save(out, spool, path, all(chunk, size), total)
             return

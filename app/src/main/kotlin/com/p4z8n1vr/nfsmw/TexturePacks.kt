@@ -149,7 +149,8 @@ internal object TexturePacks {
                 try {
                     if (source.length() > 4L * 1024 * 1024) throw IOException("TexWizard metadata too large")
                     val data = JSONObject(lenient(source.readText(Charsets.UTF_8)))
-                    val count = TexWizardPack.convert(data, files.getValue(binKey), work, log)
+                    val raw = SunSetResources.stage(files, json, work, log)
+                    val count = TexWizardPack.convert(data, files.getValue(binKey), work, log, raw)
                     if (count == 0) throw IOException("TexWizard pack has no usable textures")
                     write(File(work, INFO), "$name\n\n$count\n$max\n".toByteArray(Charsets.UTF_8))
                     ModInstaller.stopGame(context)

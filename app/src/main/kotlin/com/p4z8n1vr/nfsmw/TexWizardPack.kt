@@ -97,7 +97,7 @@ internal object TexWizardPack {
         val out = ByteArray(128+bytes.size)
         System.arraycopy(header.array(),0,out,0,128)
         System.arraycopy(bytes,0,out,128,bytes.size)
-        return TexturePacks.shrink(out) ?: invalid("DDS conversion failed for %08x".format(r.hash))
+        return out
     }
     private fun table(f: RandomAccessFile, c: Chunk, stride: Int): ByteArray {
         if (c.size <= 0 || c.size > MAX_TABLE || c.size % stride != 0L) invalid("invalid table %08x".format(c.id))
@@ -126,7 +126,7 @@ internal object TexWizardPack {
             else -> if (data.size==expected) data else invalid("unknown streaming compression $magic")
         }
     }
-    fun convert(meta: JSONObject, bin: File, work: File, log: Consumer<String>): Int {
+    fun convert(meta: JSONObject, bin: File, work: File, log: Consumer<String>, rawDir: File? = null): Int {
         val pairs = meta.optJSONArray("textures") ?: invalid("meta.json has no textures array")
         if (pairs.length() !in 1..100000) invalid("invalid mapping count")
         val mappings = LinkedHashMap<Int, Int>()
@@ -144,11 +144,20 @@ internal object TexWizardPack {
         for ((src,dests) in bySource) {
             candidates.getOrPut(src){linkedSetOf()}.addAll(dests)
         }
+        val rawMade = HashSet<Int>()
         fun emit(r: Record, data: () -> ByteArray) {
-            val wanted = candidates[r.hash]?.filter { it !in made } ?: return
-            if (wanted.isEmpty()) return
+            val wanted = candidates[r.hash]?.filter { it !in made }.orEmpty()
+            val exportRaw = rawDir != null && r.hash !in rawMade
+            if (wanted.isEmpty() && !exportRaw) return
             if (r.size !in 1..MAX_IMAGE) invalid("texture too large or empty")
-            val image = dds(r,data())
+            val original = dds(r,data())
+            if (exportRaw) {
+                if (rawDir.usableSpace < original.size.toLong() + 64*1024*1024L) invalid("not enough storage for SunSet resources")
+                File(rawDir,String.format(Locale.ROOT,"%08x.dds",r.hash)).writeBytes(original)
+                rawMade.add(r.hash)
+            }
+            if (wanted.isEmpty()) return
+            val image = TexturePacks.shrink(original) ?: invalid("DDS conversion failed for %08x".format(r.hash))
             for (dest in wanted) {
                 if (work.usableSpace < image.size.toLong() + 64*1024*1024L) invalid("not enough storage")
                 File(work,String.format(Locale.ROOT,"%08x.dds",dest)).writeBytes(image)
@@ -182,7 +191,7 @@ internal object TexWizardPack {
                     val entries=table(f,streaming,24)
                     for(at in entries.indices step 24) {
                         val hash=i32(entries,at)
-                        if(candidates[hash]?.any{it !in made}!=true) continue
+                        if(candidates[hash]?.any{it !in made}!=true && (rawDir == null || hash in rawMade)) continue
                         val off=u32(entries,at+4); val size=i32(entries,at+8); val expected=i32(entries,at+12)
                         if(size !in 1..MAX_IMAGE || expected !in 156..MAX_IMAGE || off>root.size+8 || size.toLong()>root.size+8-off) invalid("invalid streaming entry")
                         val blob=unpack(read(f,root.start-8+off,size),expected)
@@ -197,6 +206,10 @@ internal object TexWizardPack {
             }
         }
         if(made.size!=mappings.size) invalid("converted ${made.size}/${mappings.size}; missing ${mappings.keys.filter{it !in made}.take(8).joinToString { "%08x".format(it) }}")
+        if (rawDir != null) {
+            if (rawMade.isEmpty()) invalid("SunSet: no source textures exported")
+            log.accept("pack SunSet: ${rawMade.size} original textures exported")
+        }
         return made.size
     }
 }
