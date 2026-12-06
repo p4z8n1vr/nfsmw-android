@@ -105,4 +105,6 @@
     <string name="mods_reading_files">Membaca arsip… %1$s file</string>
     <string name="mods_remove_pack_text">Hapus %1$s? Tekstur asli game akan kembali.</string>
     <string name="mods_remove_text">Hapus %1$s? Save game tetap ada, tetapi mobil ini keluar dari daftar mobilnya.</string>
+    <string name="mods_flare_profile">Pengaturan flare · %1$d perubahan</string>
+    <string name="mods_remove_flare_text">Hapus %1$s? Pengaturan flare asli akan dipulihkan.</string>
 </resources>

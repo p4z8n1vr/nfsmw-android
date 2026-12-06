@@ -451,11 +451,16 @@ class ModsActivity : Activity() {
         car.title, car.car, carKey(car)
     ) { askRemove(getString(R.string.mods_remove_text, car.title)) { remove(car) } }
 
+    private fun packRemoveText(pack: TexturePacks.Kept): String = getString(
+        if (pack.isFlare) R.string.mods_remove_flare_text else R.string.mods_remove_pack_text, pack.name
+    )
+
     private fun packRow(pack: TexturePacks.Kept): View {
-        val subtitle = getString(R.string.mods_texture_pack, pack.count) +
-            " · ${pack.size} px" + (if (pack.author.isEmpty()) "" else " · ${pack.author}")
+        val subtitle = if (pack.isFlare) getString(R.string.mods_flare_profile, pack.count)
+            else getString(R.string.mods_texture_pack, pack.count) +
+                " · ${pack.size} px" + (if (pack.author.isEmpty()) "" else " · ${pack.author}")
         return modRow(pack.name, subtitle, packKey(pack)) {
-            askRemove(getString(R.string.mods_remove_pack_text, pack.name)) { removePack(pack) }
+            askRemove(packRemoveText(pack)) { removePack(pack) }
         }
     }
 
@@ -937,7 +942,7 @@ class ModsActivity : Activity() {
         if (n == 0) return
         if (n == 1) {
             if (cars.isEmpty()) {
-                askRemove(getString(R.string.mods_remove_pack_text, packs[0].name)) {
+                askRemove(packRemoveText(packs[0])) {
                     removeMany(cars, packs)
                 }
             } else {
@@ -977,6 +982,10 @@ class ModsActivity : Activity() {
     }
 
     private fun removePack(pack: TexturePacks.Kept) {
+        if (pack.isFlare) {
+            removeMany(emptyList(), listOf(pack))
+            return
+        }
         dialog = progress(pack.name, R.string.mods_converting, false)
         Thread({
             TexturePacks.uninstall(this, pack.id)

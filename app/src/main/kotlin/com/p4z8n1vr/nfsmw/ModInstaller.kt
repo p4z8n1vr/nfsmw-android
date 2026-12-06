@@ -132,22 +132,55 @@ internal object ModInstaller {
         val paths = CarConverter.carPaths(files.keys)
         val result = Installed()
 
-        if (TexturePacks.packPaths(files.keys).isNotEmpty()) {
-            result.done.addAll(TexturePacks.install(context, files, log))
-            if (paths.isEmpty()) {
-                if (result.done.isEmpty()) {
-                    throw CarConverter.Failure(
-                        CarConverter.Failure.Reason.NO_CAR,
-                        "a texture pack whose images are not in it"
-                    )
+        // Install texture packs and flare profiles independently.
+        val hasTexturePacks =
+            TexturePacks.packPaths(files.keys).isNotEmpty()
+
+        if (hasTexturePacks) {
+            result.done.addAll(
+                TexturePacks.install(context, files, log)
+            )
+        }
+
+        if (paths.isEmpty()) {
+            if (hasTexturePacks && result.done.isEmpty()) {
+                result.failed.add("Texture pack: no usable textures")
+            }
+
+            var flareName = "Flare settings"
+
+            try {
+                val flare = FlareScripts.fromArchive(files)
+
+                if (flare != null) {
+                    flareName = FlareScripts.name(flare)
+
+                    log.accept("pack $flareName")
+
+                    changeFlare(context, game, flare, log)
+
+                    result.done.add(flareName)
                 }
+            } catch (error: Exception) {
+                log.accept("$flareName: ${error.message}")
+
+                if (result.done.isEmpty()) throw error
+
+                result.failed.add(
+                    "$flareName: ${error.message}"
+                )
+            }
+
+            if (result.done.isNotEmpty()) {
                 return result
             }
-        }
-        if (paths.isEmpty()) {
+
             throw CarConverter.Failure(
                 CarConverter.Failure.Reason.NO_CAR,
-                "no <name>/GEOMETRY.BIN with a TEXTURES.BIN beside it"
+                if (hasTexturePacks)
+                    "a texture pack whose images are not in it"
+                else
+                    "no supported car, texture pack or flare profile"
             )
         }
         val packs = result.done.size
@@ -250,7 +283,7 @@ internal object ModInstaller {
 
     @JvmStatic
     fun outdated(): Boolean {
-        if (kept().isEmpty()) return false
+        if (kept().isEmpty() && !FlareScripts.hasActive()) return false
         return try {
             val marker = File(File(modsDir(), GARAGE), BUILT)
             val number = String(Files.readAllBytes(marker.toPath()), StandardCharsets.US_ASCII)
@@ -289,7 +322,39 @@ internal object ModInstaller {
     }
 
     @Throws(Exception::class)
-    private fun rebuild(context: Context, game: File, log: Consumer<String>) {
+    fun removeFlare(context: Context, log: Consumer<String>) {
+        if (FlareScripts.active() == null) return
+        val game = findGame(context) ?: throw IOException("no game")
+        changeFlare(context, game, null, log)
+    }
+
+    private fun changeFlare(context: Context, game: File, next: ByteArray?, log: Consumer<String>) {
+        val previous = FlareScripts.active()
+        var published = false
+        try {
+            rebuild(context, game, log, next) {
+                FlareScripts.replace(next)
+                published = true
+            }
+        } catch (error: Exception) {
+            if (published) {
+                try {
+                    FlareScripts.replace(previous)
+                    rebuild(context, game, log, previous)
+                } catch (rollback: Exception) {
+                    error.addSuppressed(rollback)
+                    log.accept("flare rollback failed: ${rollback.message}")
+                }
+            }
+            throw error
+        }
+    }
+
+    @Throws(Exception::class)
+    private fun rebuild(
+        context: Context, game: File, log: Consumer<String>,
+        flare: ByteArray? = FlareScripts.active(), beforePublish: (() -> Unit)? = null
+    ) {
         val dir = modsDir()
         val work = File(dir, ".new")
         if (!work.isDirectory && !work.mkdirs()) {
@@ -298,12 +363,12 @@ internal object ModInstaller {
         try {
             val existing = kept()
             var built: CarConverter.Built? = null
-            if (existing.isNotEmpty()) {
+            if (existing.isNotEmpty() || flare != null) {
                 CarConverter.Disc(game).use { disc ->
                     for (car in existing) {
                         CarConverter.fitGeometry(disc, car.geometry, log)
                     }
-                    built = CarConverter.build(disc, existing, work, log)
+                    built = CarConverter.build(disc, existing, work, log, flare)
                 }
                 built?.let { output ->
                     for ((name, bytes) in output.files) {
@@ -314,7 +379,10 @@ internal object ModInstaller {
                 }
             }
 
+            val garage = File(dir, GARAGE)
+            if (!garage.isDirectory && !garage.mkdirs()) throw IOException("cannot write to $garage")
             stopGame(context)
+            beforePublish?.invoke()
             val before = listedKeys()
             removeFiles(dir)
             built?.let { output ->

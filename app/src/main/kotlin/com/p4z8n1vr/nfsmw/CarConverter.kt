@@ -1490,6 +1490,48 @@ internal object CarConverter {
             if(p.inline>=0)write(p.inline+at,raw)else System.arraycopy(raw,0,bin.a,p.bin+at,raw.size)
             return null
         }
+        /** Strict scalar update for an existing visual node; no guessed offsets or node creation. */
+        fun setFlareValue(update: FlareScripts.Update) {
+            val cls = "light_flares_cg"
+            val node = update.node
+            if (!has(cls, node)) throw IOException("Xbox flare node missing: $node")
+            val fields = classes[attribKey(cls)]?.fields ?: throw IOException("Xbox flare class missing")
+            val field = if (fields.containsKey(attribKey(update.field))) update.field else when (update.field) {
+                "Maxscale" -> "MaxScale"
+                "MaxScale" -> "Maxscale"
+                else -> update.field
+            }
+            val def = fields[attribKey(field)] ?: throw IOException("Xbox flare field missing: $node.${update.field}")
+            if ((def[4] and 1) != 0) throw IOException("Unexpected flare array: $node.$field")
+            val size = def[2]
+            val type = typeNames[def[0]] ?: ""
+            val raw = when {
+                type.contains("Float", true) && size == 4 && field != "flare_texture" -> {
+                    val value = update.value.toFloatOrNull()
+                    if (value == null || !value.isFinite()) throw IOException("Invalid flare float: $node.$field")
+                    ints(value.toRawBits())
+                }
+                (type.contains("Int", true) || type.contains("Enum", true) ||
+                    (field == "flare_texture" && type.contains("LightFlareTexture", true))) && size in listOf(1, 2, 4) -> {
+                    val value = update.value.toLongOrNull() ?: throw IOException("Invalid flare integer: $node.$field")
+                    val bits = size * 8
+                    val unsigned = field == "flare_texture" || type.contains("UInt", true) || type.contains("Unsigned", true)
+                    val min = if (unsigned) 0L else -(1L shl (bits - 1))
+                    val max = if (unsigned) (1L shl bits) - 1 else (1L shl (bits - 1)) - 1
+                    if (value !in min..max) throw IOException("Flare value out of range: $node.$field")
+                    ByteArray(size) { (value shr (8 * it)).toByte() }
+                }
+                else -> throw IOException("Unsupported Xbox flare field type: $node.$field ($type, $size bytes)")
+            }
+            val p = fieldPlace(cls, node, field, 0)
+            if (p.inline >= 0) {
+                if (p.inline > vlt.size - raw.size || raw.size > 4) throw IOException("Invalid inline flare field: $node.$field")
+                write(p.inline, raw)
+            } else {
+                if (p.bin < 0 || p.bin > bin.n - raw.size) throw IOException("Xbox flare value missing: $node.$field")
+                System.arraycopy(raw, 0, bin.a, p.bin, raw.size)
+            }
+        }
         fun setModel(node:String,name:String){
             val place=fieldPlace("pvehicle",node,"MODEL",0).bin
             val k=stringKey64(name)
@@ -1527,6 +1569,20 @@ internal object CarConverter {
             newFixBin.removeAll{it[0]==ptr}
             val f=intArrayOf(ptr,3,1,at)
             newFixBin.add(f);binFix[ptr]=f
+        }
+        /** Scalar-only profiles keep the original vault layout and padding byte-for-byte. */
+        fun writeScalarOnly(original: ByteArray): ByteArray {
+            if (newRows.isNotEmpty() || newVlt.n != 0 || newFixVlt.isNotEmpty() || newFixBin.isNotEmpty())
+                throw IOException("Unexpected structural changes in flare profile")
+            val binOffset = i32(original, 0x1C)
+            val vltOffset = i32(original, 0x20)
+            if (bin.n != i32(original, 0x14) || vlt.size != i32(original, 0x18) ||
+                binOffset < 0 || vltOffset < 0 || binOffset > original.size - bin.n ||
+                vltOffset > original.size - vlt.size) throw IOException("Invalid Xbox vault layout")
+            return original.clone().also {
+                System.arraycopy(bin.a, 0, it, binOffset, bin.n)
+                System.arraycopy(vlt, 0, it, vltOffset, vlt.size)
+            }
         }
         fun write():ByteArray{
             val v=Buf()
@@ -1936,7 +1992,7 @@ internal object CarConverter {
     fun logoFile(car:String):String=String.format("name_%08x.dxt",bhash("SECONDARY_LOGO_$car"))
     @JvmStatic
     @Throws(Failure::class, IOException::class)
-    fun build(disc:Disc,kept:List<Kept>,dir:File,log:Consumer<String>):Built{
+    fun build(disc:Disc,kept:List<Kept>,dir:File,log:Consumer<String>,flare:ByteArray?=null):Built{
         val built=Built()
         var g=jdlzDecode(disc.load("GLOBAL\\GLOBALB.LZC"))
         val stock=carNames(g);val addons=ArrayList<Kept>()
@@ -1949,11 +2005,15 @@ internal object CarConverter {
             files["CARS\\${k.car}\\TEXTURES.BIN"]=k.textures
         }
         if(addons.size>MAX_ADDONS)throw Failure(Failure.Reason.UNSUPPORTED,"more than $MAX_ADDONS add-on cars")
-        if(addons.isNotEmpty()){
-            g=patchGlobal(g,addons,log)
-            val lzc=jdlzEncode(g)
-            if(!jdlzDecode(lzc).contentEquals(g))throw IllegalStateException("JDLZ encoder failed its round trip")
-            val v=Vault(disc.load("GLOBAL\\ATTRIBUTES.BIN"))
+        if(addons.isNotEmpty() || flare!=null){
+            val lzc=if(addons.isNotEmpty()){
+                g=patchGlobal(g,addons,log)
+                jdlzEncode(g).also {
+                    if(!jdlzDecode(it).contentEquals(g))throw IllegalStateException("JDLZ encoder failed its round trip")
+                }
+            }else null
+            val originalAttributes=disc.load("GLOBAL\\ATTRIBUTES.BIN")
+            val v=Vault(originalAttributes)
             val fe=Vault(disc.load("GLOBAL\\FE_ATTRIB.BIN"))
             fe.classes=v.classes;fe.typeNames=v.typeNames
             val list=StringBuilder()
@@ -1984,20 +2044,29 @@ internal object CarConverter {
                 }
                 list.append(String.format("%08x %08x %08x %s %s\n",attribKey(node),attribKey(node),bhash("CARNAME_${make}_${k.car}"),logoInfo,k.title))
             }
-            val attributes=v.write()
+            if(flare!=null){
+                val updates=FlareScripts.parse(flare)
+                for(update in updates)v.setFlareValue(update)
+                log.accept("flare: ${updates.size}/${updates.size} Xbox attribute updates applied")
+            }
+            val attributes=if(addons.isEmpty())v.writeScalarOnly(originalAttributes)else v.write()
             val memoryFiles=HashMap<Int,ByteArray>()
             memoryFiles[bhash("GLOBAL\\ATTRIBUTES.BIN")]=attributes
-            memoryFiles[bhash("GLOBAL\\GLOBALB.LZC")]=lzc
+            if(lzc!=null)memoryFiles[bhash("GLOBAL\\GLOBALB.LZC")]=lzc
             val memory=rebuildMemoryFile(disc.load("GLOBAL\\GLOBALMEMORYFILE.BIN"),memoryFiles)
             val first=LinkedHashMap<String,Any>()
-            first["GLOBAL\\GLOBALB.LZC"]=lzc
-            first["GLOBAL\\GLOBALB.BUN"]=g
+            if(lzc!=null){
+                first["GLOBAL\\GLOBALB.LZC"]=lzc
+                first["GLOBAL\\GLOBALB.BUN"]=g
+            }
             first["GLOBAL\\ATTRIBUTES.BIN"]=attributes
             first["GLOBAL\\GLOBALMEMORYFILE.BIN"]=memory
-            first["GLOBAL\\FE_ATTRIB.BIN"]=fe.write()
+            if(addons.isNotEmpty()){
+                first["GLOBAL\\FE_ATTRIB.BIN"]=fe.write()
+                built.files["cars.txt"]=latin(list.toString())
+                built.files["car_types.txt"]=latin("${FIRST_ADDON_TYPE+addons.size}\n")
+            }
             first.putAll(files);files=first
-            built.files["cars.txt"]=latin(list.toString())
-            built.files["car_types.txt"]=latin("${FIRST_ADDON_TYPE+addons.size}\n")
         }
         buildZdir(disc,files,alias,dir,built)
         return built

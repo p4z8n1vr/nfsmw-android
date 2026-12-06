@@ -56,12 +56,13 @@ internal object TexturePacks {
         @JvmField var author: String = ""
         @JvmField var count: Int = 0
         @JvmField var size: Int = 0
+        @JvmField var isFlare: Boolean = false
     }
 
     @JvmStatic fun kept(): List<Kept> {
         val folders = dir().listFiles {
             item -> item.isDirectory && !item.name.startsWith(".")
-        } ?: return emptyList()
+        } ?: emptyArray<File>()
 
         val result = ArrayList<Kept>()
 
@@ -86,10 +87,26 @@ internal object TexturePacks {
             }
         }
 
+        try {
+            FlareScripts.active()?.let { profile ->
+                result.add(Kept().apply {
+                    id = FlareScripts.ID
+                    name = FlareScripts.name(profile)
+                    count = FlareScripts.parse(profile).size
+                    isFlare = true
+                })
+            }
+        } catch (error: IOException) {
+            android.util.Log.w("MostWantedMods", "Invalid flare profile", error)
+        }
         return result
     }
 
     @JvmStatic fun uninstall(context: Context, id: String) {
+        if (id == FlareScripts.ID) {
+            ModInstaller.removeFlare(context) { android.util.Log.i("MostWantedMods", it) }
+            return
+        }
         ModInstaller.stopGame(context)
         deleteTree(File(dir(), id))
     }

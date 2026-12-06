@@ -110,4 +110,6 @@
     <string name="mods_reading_files">Reading the archive… %1$s files</string>
     <string name="mods_remove_pack_text">Remove %1$s? The game\'s own textures come back.</string>
     <string name="mods_remove_text">Remove %1$s? The game\'s saves stay; it leaves their car lists.</string>
+    <string name="mods_flare_profile">Flare settings · %1$d updates</string>
+    <string name="mods_remove_flare_text">Remove %1$s? Original flare settings will be restored.</string>
 </resources>
