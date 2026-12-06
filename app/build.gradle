@@ -5,14 +5,10 @@ plugins {
 // SDL3 at the version the SDK's Windows build uses: its Java side goes into the APK, its C side into libSDL3.so
 def sdlDir = file("../third_party/SDL")
 def sdlTag = "release-3.4.20"
-tasks.register("fetchSDL") {
+tasks.register("fetchSDL", Exec) {
     onlyIf { !new File(sdlDir, "CMakeLists.txt").exists() }
-    doLast {
-        exec {
-            commandLine "git", "clone", "--depth", "1", "--branch", sdlTag, "https://github.com/libsdl-org/SDL.git",
-                        sdlDir.absolutePath
-        }
-    }
+    commandLine "git", "clone", "--depth", "1", "--branch", sdlTag,
+                "https://github.com/libsdl-org/SDL.git", sdlDir.absolutePath
 }
 preBuild.dependsOn "fetchSDL"
 
