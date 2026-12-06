@@ -106,8 +106,8 @@ class ModsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureSystemBars()
         buildUi()
+        configureSystemBars()
         if (savedInstanceState == null) takeIntent(intent)
     }
 
@@ -117,12 +117,19 @@ class ModsActivity : Activity() {
         showInstalled()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            configureSystemBars()
+        }
+    }
+
     private fun configureSystemBars() {
         val lightIcons =
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
             WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
 
-        window.insetsController?.setSystemBarsAppearance(
+        window.decorView.windowInsetsController?.setSystemBarsAppearance(
             0,
             lightIcons
         )
