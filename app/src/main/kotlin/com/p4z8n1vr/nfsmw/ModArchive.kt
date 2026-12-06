@@ -278,6 +278,52 @@ internal object ModArchive {
     }
 
     @Throws(IOException::class)
+    private fun saveEntry(
+        out: MutableMap<String, File>, spool: File, path: String,
+        chunk: Chunk, size: Long, total: LongArray
+    ) {
+        if (!TexturePacks.isTexWizardBin(path)) {
+            save(out, spool, path, all(chunk, size), total)
+            return
+        }
+        val limit = 4L shl 30
+        if (size > limit || size > MAX_ALL - total[0]) {
+            throw IOException("TexWizard texture container is too large")
+        }
+        if (size > 0 && spool.usableSpace < size + ROOM) {
+            throw IOException("not enough storage for TexWizard texture container")
+        }
+        val key = path.replace('\\', '/')
+        if (out.containsKey(key)) throw IOException("duplicate archive entry: $key")
+        val dest = File(spool, out.size.toString())
+        val bytes = ByteArray(BLOCK_SIZE)
+        var written = 0L
+        try {
+            FileOutputStream(dest).use { stream ->
+                while (true) {
+                    val n = chunk.read(bytes, 0, bytes.size)
+                    if (n < 0) break
+                    if (n == 0) throw IOException("archive reader made no progress")
+                    written += n
+                    if (written > limit || written > MAX_ALL - total[0]) {
+                        throw IOException("TexWizard texture container is too large")
+                    }
+                    if (spool.usableSpace < n.toLong() + ROOM) {
+                        throw IOException("not enough storage for TexWizard texture container")
+                    }
+                    stream.write(bytes, 0, n)
+                }
+            }
+            if (size > 0 && written != size) throw IOException("truncated TexWizard texture container")
+            total[0] += written
+            out[key] = dest
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
+        }
+    }
+
+    @Throws(IOException::class)
     private fun all(
         chunk: Chunk,
         size: Long
@@ -346,22 +392,9 @@ internal object ModArchive {
                 ) continue
 
                 zip.getInputStream(entry).use { input ->
-                    save(
-                        out,
-                        spool,
-                        entry.name,
-                        all(
-                            Chunk { buffer, offset, length ->
-                                input.read(
-                                    buffer,
-                                    offset,
-                                    length
-                                )
-                            },
-                            entry.size
-                        ),
-                        total
-                    )
+                    saveEntry(out, spool, entry.name,
+                        Chunk { buffer, offset, length -> input.read(buffer, offset, length) },
+                        entry.size, total)
                 }
             }
         }
@@ -401,22 +434,9 @@ internal object ModArchive {
                     !wanted(entry.name)
                 ) continue
 
-                save(
-                    out,
-                    spool,
-                    entry.name,
-                    all(
-                        Chunk { buffer, offset, length ->
-                            seven.read(
-                                buffer,
-                                offset,
-                                length
-                            )
-                        },
-                        entry.size
-                    ),
-                    total
-                )
+                saveEntry(out, spool, entry.name,
+                    Chunk { buffer, offset, length -> seven.read(buffer, offset, length) },
+                    entry.size, total)
             }
         }
 
@@ -481,12 +501,11 @@ internal object ModArchive {
                     0L
                 }
 
-                save(
+                saveEntry(
                     out,
                     spool,
                     path,
-                    all(
-                        Chunk { bytes, offset, length ->
+                    Chunk { bytes, offset, length ->
                             buffer.clear()
 
                             buffer.limit(
@@ -517,9 +536,8 @@ internal object ModArchive {
                                 read
                             }
                         },
-                        size
-                    ),
-                    total
+                        size,
+                        total
                 )
             }
         } finally {

@@ -26,9 +26,19 @@ internal object TexturePacks {
 
     @JvmStatic fun dir(): File = File(ModInstaller.modsDir(), DIR)
 
+    private fun texWizardPath(path: String, leaf: String): Boolean {
+        val parts = path.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+        return parts.size >= 3 && parts[parts.size - 3].equals("TexturePacks", true) &&
+            parts.last().equals(leaf, true) && parts[parts.size - 2] !in listOf(".", "..")
+    }
+
+    @JvmStatic fun isTexWizardBin(path: String): Boolean = texWizardPath(path, "textures.bin")
+    private fun isTexWizardMeta(path: String): Boolean = texWizardPath(path, "meta.json")
+
     @JvmStatic fun wanted(path: String): Boolean {
         val name = path.lowercase(Locale.ROOT)
-        return name.endsWith("/$JSON") || name == JSON || name.endsWith(".dds")
+        return name.endsWith("/$JSON") || name == JSON || name.endsWith(".dds") ||
+            isTexWizardMeta(path) || isTexWizardBin(path)
     }
 
     @JvmStatic fun isImage(path: String): Boolean =
@@ -37,7 +47,7 @@ internal object TexturePacks {
     @JvmStatic fun packPaths(paths: Iterable<String>): List<String> =
         paths.filter { path ->
             val name = path.lowercase(Locale.ROOT)
-            name.endsWith("/$JSON") || name == JSON
+            name.endsWith("/$JSON") || name == JSON || isTexWizardMeta(path)
         }
 
     class Kept {
@@ -107,6 +117,41 @@ internal object TexturePacks {
 
         for ((number, json) in descriptions.withIndex()) {
             val source = files[json] ?: continue
+
+            if (isTexWizardMeta(json)) {
+                val base = normal(json).substringBeforeLast('/', "")
+                val binKey = lower[join(base, "textures.bin").lowercase(Locale.ROOT)]
+                    ?: throw IOException("TexWizard pack is missing TEXTURES.BIN")
+                val name = base.substringAfterLast('/').ifEmpty { "TexWizard" }
+                val id = "texwizard_" + name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim()
+                val work = File(root, ".new_$id")
+                val dest = File(root, id)
+                val backup = File(root, ".old_$id")
+                deleteTree(work)
+                if (!work.mkdirs()) throw IOException("cannot write to $work")
+                try {
+                    if (source.length() > 4L * 1024 * 1024) throw IOException("TexWizard metadata too large")
+                    val data = JSONObject(lenient(source.readText(Charsets.UTF_8)))
+                    val count = TexWizardPack.convert(data, files.getValue(binKey), work, log)
+                    if (count == 0) throw IOException("TexWizard pack has no usable textures")
+                    write(File(work, INFO), "$name\n\n$count\n$max\n".toByteArray(Charsets.UTF_8))
+                    ModInstaller.stopGame(context)
+                    // Recover a previous interrupted replacement before publishing a new one.
+                    if (backup.exists() && !dest.exists() && !backup.renameTo(dest))
+                        throw IOException("cannot recover previous texture pack")
+                    deleteTree(backup)
+                    if (dest.exists() && !dest.renameTo(backup)) throw IOException("cannot back up $dest")
+                    if (!work.renameTo(dest)) {
+                        if (backup.exists()) backup.renameTo(dest)
+                        throw IOException("cannot move $work to $dest")
+                    }
+                    deleteTree(backup)
+                    result.add(name)
+                } finally {
+                    deleteTree(work)
+                }
+                continue
+            }
 
             val data = JSONObject(
                 lenient(
