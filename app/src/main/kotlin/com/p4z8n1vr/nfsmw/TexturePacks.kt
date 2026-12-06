@@ -123,7 +123,7 @@ internal object TexturePacks {
                 val binKey = lower[join(base, "textures.bin").lowercase(Locale.ROOT)]
                     ?: throw IOException("TexWizard pack is missing TEXTURES.BIN")
                 val name = base.substringAfterLast('/').ifEmpty { "TexWizard" }
-                val id = "texwizard_" + name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim()
+                val id = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim()
                 val work = File(root, ".new_$id")
                 val dest = File(root, id)
                 val backup = File(root, ".old_$id")
