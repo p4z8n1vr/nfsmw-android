@@ -1,0 +1,111 @@
+#include "sunset_config.h"
+
+#include <yaml-cpp/yaml.h>
+
+#include <fstream>
+#include <cstdio>
+#include <utility>
+#include <sstream>
+#include <stdexcept>
+
+namespace sunset {
+namespace {
+std::unique_ptr<const Config> g_config;
+constexpr size_t kMaxFile = 2 * 1024 * 1024;
+constexpr size_t kMaxNodes = 100000;
+
+Value Copy(const YAML::Node& node, size_t depth, size_t& budget) {
+    if (depth > 24 || budget == 0) throw std::runtime_error("YAML tree limit exceeded");
+    --budget;
+    if (node.IsScalar()) return Value{node.Scalar()};
+    if (node.IsMap()) {
+        Value::Map map;
+        for (const auto& pair : node) {
+            if (!pair.first.IsScalar()) throw std::runtime_error("non-scalar YAML key");
+            if (!map.emplace(pair.first.Scalar(), Copy(pair.second, depth + 1, budget)).second)
+                throw std::runtime_error("duplicate YAML key: " + pair.first.Scalar());
+        }
+        return Value{std::move(map)};
+    }
+    if (node.IsSequence()) {
+        Value::List list;
+        for (size_t i = 0; i < node.size(); ++i) list.push_back(Copy(node[i], depth + 1, budget));
+        return Value{std::move(list)};
+    }
+    throw std::runtime_error("unexpected null/undefined YAML value");
+}
+
+Value ReadYaml(const std::filesystem::path& file) {
+    try {
+        auto size = std::filesystem::file_size(file);
+        if (size == 0 || size > kMaxFile) throw std::runtime_error("invalid YAML file size");
+        std::ifstream input(file, std::ios::binary);
+        std::string data(static_cast<size_t>(size), '\0');
+        if (!input.read(data.data(), static_cast<std::streamsize>(size)) || input.peek() != EOF)
+            throw std::runtime_error("cannot read YAML file");
+        // SunSet 1.15.2 uses tabs between NosFix's boolean and its inline comment.
+        // Normalize that specific separator, without rewriting quoted strings or indentation.
+        size_t line = 0;
+        while (line < data.size()) {
+            auto end = data.find('\n', line);
+            if (end == std::string::npos) end = data.size();
+            auto first = data.find_first_not_of(' ', line);
+            if (first < end && data.compare(first, 7, "NosFix:") == 0) {
+                auto tab = data.find('\t', first + 7);
+                if (tab < end) {
+                    auto next = data.find_first_not_of(" \t", tab);
+                    if (next < end && data[next] == '#')
+                        for (size_t i = tab; i < next; ++i) if (data[i] == '\t') data[i] = ' ';
+                }
+            }
+            line = end + 1;
+        }
+        auto docs = YAML::LoadAll(data);
+        if (docs.size() != 1 || !docs.front().IsMap()) throw std::runtime_error("expected one YAML mapping document");
+        size_t budget = kMaxNodes;
+        return Copy(docs.front(), 0, budget);
+    } catch (const std::exception& e) {
+        throw std::runtime_error(file.filename().string() + ": " + e.what());
+    }
+}
+} // namespace
+
+const Config* Get() noexcept { return g_config.get(); }
+
+LoadResult Load(const std::filesystem::path& texture_root) {
+    // Only called during startup. Failed loads never publish partial configuration.
+    g_config.reset();
+    try {
+        auto root = texture_root / "SunSet" / ".sunset";
+        std::error_code ec;
+        if (!std::filesystem::exists(root, ec)) {
+            if (ec) throw std::runtime_error(ec.message());
+            return {LoadStatus::Absent, "not installed"};
+        }
+        auto candidate = std::make_unique<Config>();
+        candidate->resource_root = root;
+        const auto data = root / "data";
+        candidate->settings = ReadYaml(data / "Config.yml");
+        candidate->weather = ReadYaml(data / "Weather.yml");
+        candidate->spotlights = ReadYaml(data / "SpotLights.yml");
+        candidate->flares = ReadYaml(data / "Flares.yml");
+        candidate->meshes = ReadYaml(data / "Meshes.yml");
+        candidate->textures = ReadYaml(data / "Textures.yml");
+        Validate(*candidate);
+        std::ostringstream info;
+        info << "6 YAML documents, " << candidate->weather_keys.size() << " weather keyframes, "
+             << candidate->weather_keys.front().clear.size() << " weather parameters, "
+             << candidate->light_count << " light definitions, "
+             << candidate->flares.At("Flares").Sequence().size() << " flares, "
+             << candidate->meshes.At("Meshes").Sequence().size() << " meshes, "
+             << candidate->textures.At("Textures").Sequence().size() << " texture rules";
+        info << "; ForceTime=" << candidate->time.force_time << ", TimeUpdateRate=" << candidate->time.update_rate;
+        auto message = info.str();
+        g_config = std::move(candidate);
+        return {LoadStatus::Ready, std::move(message)};
+    } catch (const std::exception& e) {
+        g_config.reset();
+        return {LoadStatus::Invalid, e.what()};
+    }
+}
+} // namespace sunset

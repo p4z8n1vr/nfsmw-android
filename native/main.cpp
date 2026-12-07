@@ -35,6 +35,7 @@
 #include "common/aspect.h"
 #include "common/music.h"
 #include "common/texture_packs.h"
+#include "sunset_config.h"
 #include "common/translations.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -537,6 +538,14 @@ int main(int, char**) {
         kernel::SetDiscOverlay(mods.string());
         LOGR("app: mods in %s", mods.c_str());
         texpacks::Load((mods / "textures").string());
+    }
+    // SunSet configuration is published before the game thread starts.
+    // This milestone does not enable visual effects or execute PC plugins.
+    const auto sunset_config = sunset::Load(mods / "textures");
+    if (sunset_config.status == sunset::LoadStatus::Ready) {
+        LOGR("sunset: configuration ready: %s", sunset_config.message.c_str());
+    } else if (sunset_config.status == sunset::LoadStatus::Invalid) {
+        LOGE("sunset: configuration disabled: %s", sunset_config.message.c_str());
     }
     music::Start((std::filesystem::path(host::kShared) / "music").string());
     if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), hdd.string())) {
