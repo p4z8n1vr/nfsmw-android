@@ -19,6 +19,7 @@
 #include "d3d/gpu_frame.h"
 #include "gpu/backend.h"
 #include "sunset_atmosphere.h"
+#include "sunset_sky.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
 #include "xdk/d3d8.h"
@@ -1432,9 +1433,57 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
 // Do not change guest registers or the persistent D3D state, and do not replace oFog.
 static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (!g_backend) return;
+    // Copy sky data only for scoped sky draws. Threaded::Draw captures State synchronously.
+    const auto submit = [&] {
+        const auto* sky = sunset::CurrentSky();
+        if (!sky && sunset::CurrentAtmosphere() && g_state.rt.data) {
+            const auto* deferred = sunset::DeferredSky(mem::VirtualFromPhysical(g_state.rt.data));
+            if (deferred) {
+                const auto role_of = [&](size_t stage) {
+                    const uint32_t h=g_state.textures[stage];
+                    if (!h || h>0xffffffebu || !mem::IsCommitted(h) || !mem::IsCommitted(h+19)) return 0;
+                    // Most draws have unrelated textures: no Describe or format checks until the address matches.
+                    const uint32_t data=mem::VirtualFromPhysical(R32(h+4));
+                    if (!sunset::SkyTextureDataRole(data)) return 0;
+                    gpu::TextureDesc d;
+                    if (!gpu::Describe(h,d) || d.cube || d.depth!=1) return 0;
+                    return sunset::SkyTextureRole({d.data,d.format,d.width,d.height});
+                };
+                const int r0=role_of(0), r1=role_of(1);
+                const bool gradient=r0==1 || r1==1;
+                if (gradient && r0!=2 && r1!=2 && role_of(2)!=2 && role_of(3)!=2) {
+                    sky=deferred;
+                    static unsigned matched_logs=0;
+                    if (matched_logs<4) {
+                        ++matched_logs;
+                        LOGR("sunset: scattering deferred gradient matched target=%08X tex=%08X/%08X",
+                             g_state.rt.data,g_state.textures[0],g_state.textures[1]);
+                    }
+                }
+            }
+        }
+        if (sky) {
+            struct RestoreSkyState {
+                sunset::SkyParams& target;
+                sunset::SkyParams before;
+                ~RestoreSkyState() { target = before; }
+            } restore{g_state.sunset_sky, g_state.sunset_sky};
+            g_state.sunset_sky = *sky;
+            static unsigned sky_submit_logs = 0;
+            if (sky_submit_logs < 4) {
+                ++sky_submit_logs;
+                LOGR("sunset: scattering submit prim=%u count=%u vs=%08X rt=%08X viewport=%ux%u marker=%.1f",
+                     prim, count, g_state.vs_handle, g_state.rt.data, g_state.viewport.w, g_state.viewport.h,
+                     double(g_state.sunset_sky[0][3]));
+            }
+            g_backend->Draw(g_state, prim, start, count, indices);
+        } else {
+            g_backend->Draw(g_state, prim, start, count, indices);
+        }
+    };
     const auto* atmosphere = sunset::CurrentAtmosphere();
     if (!atmosphere || !game::Opt().fog || !g_state.rs[gpu::kRsFogEnable]) {
-        g_backend->Draw(g_state, prim, start, count, indices);
+        submit();
         return;
     }
     auto& color = g_state.rs[gpu::kRsFogColor];
@@ -1448,7 +1497,7 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
     color = sunset::FogRgb(color, *atmosphere);
     if (combiner) final_c0 = sunset::FogRgb(final_c0, *atmosphere);
     sunset::NoteFogDraw(combiner);
-    g_backend->Draw(g_state, prim, start, count, indices);
+    submit();
 }
 
 HLE_STDCALL(D3DDevice_DrawVertices, 3) {

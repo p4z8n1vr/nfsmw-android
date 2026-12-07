@@ -20,6 +20,7 @@
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "sunset_atmosphere.h"
+#include "sunset_sky.h"
 
 namespace game {
 
@@ -547,6 +548,58 @@ X86_FUNC(sub_00244B70) {
                 c *= tint[i];
             }
             sunset::NoteSkyLayer(layer);
+            // Only the known player view in 4B. Other views keep the 4A tint until
+            // their projection and camera conventions have been verified.
+            sunset::SkyParams sky{};
+            bool sky_ready = false;
+            constexpr uint32_t kPlayerView = 0x48AC80 + 0x70, kCameraOffset = 0x40;
+            const uint32_t view_arg = kernel::R32(ctx.esp + 4);
+            if (layer == 0) {
+                static uint32_t seen[8]{};
+                static unsigned seen_count = 0;
+                if (seen_count < 8 && std::find(seen, seen + seen_count, view_arg) == seen + seen_count) {
+                    seen[seen_count++] = view_arg;
+                    LOGR("sunset: scattering sky view=%08X expected_player=%08X", view_arg, kPlayerView);
+                }
+            }
+            if (layer == 0 && view_arg == kPlayerView &&
+                mem::IsCommitted(kPlayerView + kCameraOffset)) {
+                uint32_t camera = kernel::R32(kPlayerView + kCameraOffset);
+                if (camera && camera <= 0xffffff39u && mem::IsCommitted(camera) &&
+                    mem::IsCommitted(camera + 0xC5)) {
+                    std::array<float,16> matrix{};
+                    std::memcpy(matrix.data(), kernel::HostPtr(camera), sizeof(matrix));
+                    float fov = float(kernel::G<uint16_t>(camera + 0xC4)) * (360.0f / 65536.0f);
+                    sunset::WeatherState weather;
+                    if (const auto* cfg = sunset::Get(); cfg && sunset::ReadWeather(weather))
+                        sky_ready = sunset::BuildSky(weather, cfg->time.sun_azimuth, matrix, fov, sky);
+                    static bool first = true;
+                    if (first && sky_ready) {
+                        first = false;
+                        LOGR("sunset: scattering player camera connected; horizontal fov=%.2f", double(fov));
+                    }
+                }
+            }
+            if (sky_ready) {
+                // Same player view/target layout used by the port's reflection and camera code.
+                uint32_t data = 0;
+                if (mem::IsCommitted(kPlayerView + 0x60)) {
+                    const uint32_t target = kernel::R32(kPlayerView + 0x60);
+                    if (target && target <= 0xfffffff7u && mem::IsCommitted(target + 8)) {
+                        const uint32_t surface = kernel::R32(target + 8);
+                        if (surface && surface <= 0xfffffffbu && mem::IsCommitted(surface + 4))
+                            data = mem::VirtualFromPhysical(kernel::R32(surface + 4));
+                    }
+                }
+                sunset::CaptureDeferredSky(sky, data);
+                static unsigned target_logs = 0;
+                if (target_logs < 4) {
+                    ++target_logs;
+                    LOGR("sunset: scattering deferred target=%08X texture_lookup_ready=%d", data,
+                         int(sunset::SkyTexturesReady()));
+                }
+            }
+            sunset::SkyScope sky_scope(sky_ready ? &sky : nullptr);
             return __imp__sub_00244B70(ctx, base);
         }
         return __imp__sub_00244B70(ctx, base);

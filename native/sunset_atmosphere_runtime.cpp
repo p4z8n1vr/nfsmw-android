@@ -1,4 +1,5 @@
 #include "sunset_atmosphere.h"
+#include "sunset_sky.h"
 #include "core/log.h"
 #include <exception>
 
@@ -13,6 +14,7 @@ thread_local double g_next_log=0;
 thread_local uint64_t g_sky=0,g_cloud=0,g_fog=0,g_combiner=0;
 }
 void BeginAtmosphereFrame(bool enabled) noexcept {
+    ResetDeferredSky();
     g_scoped=false;
     if(!enabled || g_failed) return;
     try {
@@ -38,7 +40,7 @@ void BeginAtmosphereFrame(bool enabled) noexcept {
         LOGE("sunset: atmosphere disabled: %s",e.what());
     }
 }
-void EndAtmosphereFrame() noexcept {g_scoped=false;}
+void EndAtmosphereFrame() noexcept {g_scoped=false;ResetDeferredSky();}
 const Atmosphere* CurrentAtmosphere() noexcept {return g_scoped?&g_atmosphere:nullptr;}
 void NoteSkyLayer(uint32_t layer) noexcept {
     if(layer==0){++g_sky;if(!g_first_sky){g_first_sky=true;LOGR("sunset: sky dome draw connected (layer 0)");}}

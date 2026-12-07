@@ -46,6 +46,8 @@
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "vk_shader.h"
+#include "sunset_sky.h"
+#include <cstddef>
 
 
 namespace gpu {
@@ -62,6 +64,15 @@ constexpr uint32_t kPassStamps = 256;  // perf diagnostic: renderings timed in a
 // the scale the game's effect buffers are drawn at, at most (VulkanBackend::TargetScale)
 constexpr float kEffectScale = 1.0f;
 static_assert(sizeof(DrawConstants) <= kUboRange);
+struct SkyDrawConstants {
+    DrawConstants base;
+    sunset::SkyParams sky;
+    float rect[4];
+};
+static_assert(sizeof(DrawConstants) % 16 == 0);
+static_assert(offsetof(SkyDrawConstants, sky) == sizeof(DrawConstants));
+static_assert(offsetof(SkyDrawConstants, rect) == sizeof(DrawConstants) + 7*16);
+static_assert(sizeof(SkyDrawConstants) <= kUboRange);
 
 // perf diagnostic: nanoseconds since t, for g_perf
 uint64_t SinceNs(std::chrono::steady_clock::time_point t) {
@@ -923,6 +934,8 @@ constexpr uint64_t kDeclarationSalt = 0x10000;
 constexpr uint64_t kPretransformedSalt = 0x5A5A;
 constexpr uint64_t kPointsSalt = 0x9017;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
+// Different source/preload key, independent of continuously changing weather values.
+constexpr uint64_t kSunSetSkySalt = 0x53554E534B593442ull;
 
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
     uint64_t seed = sh.prog ? s.vs->hash ^ a.regs : Hash(&s.vs_handle, 4, a.regs | kDeclarationSalt);
@@ -1335,7 +1348,7 @@ private:
 
     // draws
     void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh);
-    void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh);
+    void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky = false);
     bool BindStageTextures(const State& s, DrawTextures& stages);
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
@@ -1466,6 +1479,9 @@ private:
     // the last draw's keys, results and vertex constants: consecutive draws mostly share their shaders and pipeline,
     // and many their constants, so the hashing, the lookups and the 3 KB upload are skipped for them
     PixelKey last_pk_{};
+    bool last_sky_ = false;
+    bool sky_disabled_ = false;
+    bool sky_logged_ = false;
     uint64_t last_pkey_ = 0, last_ph_ = 0;
     VkShaderModule last_ps_ = VK_NULL_HANDLE;
     PsoKey last_pso_{};
@@ -3368,7 +3384,7 @@ void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawS
     }
 }
 
-void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh) {
+void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky) {
     if (auto it = shader_src_.find(sh.pkey ^ kPixelKeySalt); it != shader_src_.end()) {
         sh.ph = it->second;
         sh.ps = modules_[sh.ph];
@@ -3379,7 +3395,12 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh) {
         shader_src_[key] = sh.ph;
         return;
     }
-    sh.ps = Module(PixelHlsl(pk), "main", vkshader::Stage::Pixel, sh.ph);
+    std::string src = PixelHlsl(pk);
+    if (sky) {
+        src = sunset::SkyPixelHlsl(std::move(src));
+        if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
+    }
+    sh.ps = Module(src, "main", vkshader::Stage::Pixel, sh.ph);
     shader_src_[key] = sh.ph;
     if (sh.ps && listed_.insert(key).second) {
         const uint64_t rec[2] = {key, sh.ph};
@@ -3778,10 +3799,23 @@ void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, const D
 }
 
 void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
-    if (gpu_failed_) return;
-    if (DepthCopy(s)) return;
+    const bool tagged_sky = s.sunset_sky[0][3] == 1.0f;
+    static unsigned sky_input_logs = 0;
+    const bool log_sky = tagged_sky && sky_input_logs < 4;
+    if (log_sky) {
+        ++sky_input_logs;
+        LOGR("sunset: scattering backend received prim=%u count=%u vs=%08X rt=%08X viewport=%ux%u",
+             prim, count, s.vs_handle, s.rt.data, s.viewport.w, s.viewport.h);
+    }
+    if (gpu_failed_) { if (log_sky) LOGR("sunset: scattering rejected: gpu_failed"); return; }
+    if (DepthCopy(s)) { if (log_sky) LOGR("sunset: scattering rejected: depth copy"); return; }
     Assembled& a = asm_;
-    if (!Assemble(s, prim, start, count, indices, a)) return;
+    if (!Assemble(s, prim, start, count, indices, a)) {
+        if (log_sky) LOGR("sunset: scattering rejected: vertex assembly");
+        return;
+    }
+    if (log_sky) LOGR("sunset: scattering assembled topology=%u pretransformed=%d",
+                      uint32_t(a.topology), int(a.pretransformed));
 
     // the targets, CPU writes to them first
     uint32_t rows, sub_h;
@@ -3807,7 +3841,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         ds = EnsureTarget(s.zs, true);
         if (rt && ds && (rt->w > ds->w || rt->h > ds->h)) ds = nullptr;
     }
-    if (!rt && !ds) return;
+    if (!rt && !ds) { if (log_sky) LOGR("sunset: scattering rejected: no target"); return; }
     // a frame's rows: the CPU's pixels are the frame's, its own upload
     if (rt && !sub_h && LatchCpuWrite(*rt)) UploadTarget(*rt, s.rt);
     draw_rt_ = rt;
@@ -3819,7 +3853,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     EnsureVertexShader(s, a, sh);
 
     DrawTextures stages;
-    if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) return;
+    if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) {
+        if (log_sky) LOGR("sunset: scattering rejected: texture binding or target");
+        return;
+    }
     // BLOOM off: the glow, the frame shrunk to 160x120 and blurred, is not added back onto the frame (ONE + ONE)
     if (!game::Opt().bloom && stages.small && draw_rt_ && draw_rt_->gw == guest_w_ && draw_rt_->gh == guest_h_ &&
         SimpleState(s, kMBlendEnable) && SimpleState(s, kMSrcBlend) == kBlendOne && SimpleState(s, kMDestBlend) == kBlendOne)
@@ -3838,14 +3875,28 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (!game::Opt().fog && pk.programmable && (pk.final_abcd >> 24 & 0xEF) == kFinalFog &&
         (pk.final_abcd >> 8 & 0xF) != kFinalFog)
         pk.final_abcd &= 0x00FFFFFF;
-    if (last_ps_ && !std::memcmp(&pk, &last_pk_, sizeof(pk))) {
+    // The atmosphere reconstructs its ray from SV_Position, so XYZRHW sky
+    // geometry is valid too. Only explicitly scoped player sky draws qualify.
+    bool sky = !sky_disabled_ && tagged_sky && draw_rt_ &&
+               a.topology == Topology::Triangles && s.viewport.w && s.viewport.h;
+    if (log_sky) LOGR("sunset: scattering eligible=%d disabled=%d color_target=%d pretransformed=%d topology=%u",
+                      int(sky), int(sky_disabled_), int(draw_rt_ != nullptr), int(a.pretransformed), uint32_t(a.topology));
+    if (last_ps_ && last_sky_ == sky && !std::memcmp(&pk, &last_pk_, sizeof(pk))) {
         sh.pkey = last_pkey_;
         sh.ph = last_ph_;
         sh.ps = last_ps_;
     } else {
-        sh.pkey = Hash(&pk, sizeof(pk));
-        EnsurePixelShader(pk, sh);
+        sh.pkey = Hash(&pk, sizeof(pk)) ^ (sky ? kSunSetSkySalt : 0);
+        EnsurePixelShader(pk, sh, sky);
+        if (sky && !sh.ps) {
+            LOGE("sunset: scattering shader unavailable; using 4A sky tint for this session");
+            sky_disabled_ = true;
+            sky = false;
+            sh.pkey = Hash(&pk, sizeof(pk));
+            EnsurePixelShader(pk, sh);
+        }
         last_pk_ = pk;
+        last_sky_ = sky;
         last_pkey_ = sh.pkey, last_ph_ = sh.ph, last_ps_ = sh.ps;
     }
     if (!sh.vs || !sh.ps) return;
@@ -3853,6 +3904,18 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     PsoKey k;
     BuildPipelineKey(s, a, sh, k);
     VkPipeline pipe = last_pipe_ && !std::memcmp(&k, &last_pso_, sizeof(k)) ? last_pipe_ : EnsurePipeline(k, sh.vs, sh.ps);
+    if (sky && !pipe) {
+        LOGE("sunset: scattering pipeline unavailable; using 4A sky tint for this session");
+        sky_disabled_ = true;
+        sky = false;
+        sh.pkey = Hash(&pk, sizeof(pk));
+        EnsurePixelShader(pk, sh);
+        last_sky_ = false;
+        last_pkey_ = sh.pkey, last_ph_ = sh.ph, last_ps_ = sh.ps;
+        if (!sh.ps) return;
+        BuildPipelineKey(s, a, sh, k);
+        pipe = EnsurePipeline(k, sh.vs, sh.ps);
+    }
     last_pso_ = k;
     last_pipe_ = pipe;
     if (!pipe) return;
@@ -3891,8 +3954,25 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         last_vc_frame_ = &CurrentFrame();
         last_vc_epoch_ = upload_epoch_;
     }
-    Alloc dc = Constants(&c, sizeof(c));
+    Alloc dc;
+    if (sky) {
+        const Target& target = *draw_rt_;
+        const float scale = float(target.w) / size.w;
+        const float row_offset = sub_h ? rows * scale : 0.0f;
+        SkyDrawConstants atmosphere{c, s.sunset_sky, {
+            float(s.viewport.x)*scale, float(s.viewport.y)*scale+row_offset,
+            float(s.viewport.w)*scale, float(s.viewport.h)*scale}};
+        dc = Constants(&atmosphere, sizeof(atmosphere));
+    } else {
+        dc = Constants(&c, sizeof(c));
+    }
     if (!dc.cpu) return;
+    if (sky && !sky_logged_) {
+        sky_logged_ = true;
+        LOGR("sunset: scattering Vulkan sky pipeline bound; beta=%.3f/%.3f/%.3f mie=%.3f rayleigh=%.3f brightness=%.3f power=%.3f",
+             double(s.sunset_sky[0][0]), double(s.sunset_sky[0][1]), double(s.sunset_sky[0][2]),
+             double(s.sunset_sky[1][0]), double(s.sunset_sky[1][1]), double(s.sunset_sky[1][2]), double(s.sunset_sky[1][3]));
+    }
     VkBuffer vbufs[16];
     VkDeviceSize voffs[16];
     for (uint32_t i = 0; i < a.buffer_count; i++) {

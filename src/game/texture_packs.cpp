@@ -7,6 +7,7 @@
 
 #include "common/options.h"
 #include "common/texture_packs.h"
+#include "sunset_sky.h"
 #include "core/log.h"
 #include "cpu/x86_ops.h"
 #include "gpu/texture.h"
@@ -31,6 +32,56 @@ void TexturePacksFrame(X86Context& ctx) {
         return;
     }
     uint32_t saved[] = {ctx.eax, ctx.ecx, ctx.edx, ctx.ebx, ctx.esi, ctx.edi, ctx.ebp};
+    // The Xbox sky layer table described in game.cpp: two entries per layer,
+    // GRADIENT, CLOUDS_A, CLOUDS_B. Treat these as candidate name hashes only;
+    // require successful real GetTextureInfo lookup and texture validation.
+    if (sunset::Get()) {
+        constexpr uint32_t kSkyTable = 0x4D4148;
+        std::array<uint32_t, 6> names{};
+        sunset::SkyTextureSet textures{};
+        if (mem::IsCommitted(kSkyTable) && mem::IsCommitted(kSkyTable + 23)) {
+            for (size_t i=0; i<names.size(); ++i) names[i]=kernel::R32(kSkyTable+uint32_t(i*4));
+            // The observed table shares DE38D700 between gradient and cloud A caps.
+            // Resolve each distinct nonzero candidate once, including shared caps.
+            static std::array<uint32_t,6> logged_name{}, logged_info{}, logged_data{};
+            static unsigned lookup_logs=0;
+            for (size_t i=0;i<names.size();++i) {
+                if (!names[i]) continue;
+                size_t previous=0;
+                while (previous<i && names[previous]!=names[i]) ++previous;
+                if (previous<i) { textures[i]=textures[previous]; continue; }
+                const uint32_t info=kernel::CallGuest(ctx,kGetTextureInfo,{names[i],0,0});
+                uint32_t plat=0;
+                if (info && mem::IsCommitted(info)) plat=kernel::R32(info);
+                gpu::TextureDesc d{};
+                if (plat && plat<=0xffffffdbu && mem::IsCommitted(plat+kPlatD3D) &&
+                    mem::IsCommitted(plat+kPlatD3D+0x14) && gpu::Describe(plat+kPlatD3D,d) &&
+                    d.data && !d.cube && d.depth==1 && d.width && d.height && !gpu::Format(d.format).depth)
+                    textures[i]={d.data,d.format,d.width,d.height};
+                if (lookup_logs<30 && (logged_name[i]!=names[i] || logged_info[i]!=info || logged_data[i]!=textures[i].data)) {
+                    ++lookup_logs;
+                    logged_name[i]=names[i]; logged_info[i]=info; logged_data[i]=textures[i].data;
+                    LOGR("sunset: scattering lookup slot=%zu hash=%08X info=%08X plat=%08X data=%08X size=%ux%u",
+                         i,names[i],info,plat,textures[i].data,textures[i].width,textures[i].height);
+                }
+            }
+        }
+        bool primary_unique=names[0]!=0;
+        for (size_t i=1;i<names.size();++i) if (names[i]==names[0]) primary_unique=false;
+        sunset::SetSkyTextures(primary_unique ? textures : sunset::SkyTextureSet{});
+        static std::array<uint32_t,6> old_names{};
+        static sunset::SkyTextureSet old_textures{};
+        static bool first=true;
+        static unsigned shown=0;
+        if (shown<12 && (first || names!=old_names || textures!=old_textures)) {
+            ++shown; first=false; old_names=names; old_textures=textures;
+            LOGR("sunset: scattering texture table=%08X/%08X %08X/%08X %08X/%08X resolved=%08X/%08X %08X/%08X %08X/%08X ready=%d",
+                 names[0],names[1],names[2],names[3],names[4],names[5],
+                 textures[0].data,textures[1].data,textures[2].data,textures[3].data,textures[4].data,textures[5].data,
+                 int(sunset::SkyTexturesReady()));
+        }
+        ctx.eax=saved[0];ctx.ecx=saved[1];ctx.edx=saved[2];ctx.ebx=saved[3];ctx.esi=saved[4];ctx.edi=saved[5];ctx.ebp=saved[6];
+    }
     for (uint32_t hash : hashes) {
         uint32_t info = kernel::CallGuest(ctx, kGetTextureInfo, {hash, 0, 0});
         if (!info || !mem::IsCommitted(info)) continue;
