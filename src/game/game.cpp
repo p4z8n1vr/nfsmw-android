@@ -19,6 +19,7 @@
 #include "common/music.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
+#include "sunset_atmosphere.h"
 
 namespace game {
 
@@ -479,7 +480,8 @@ X86_FUNC(sub_000CDA40) {
 // Sun glare (0x0D5AB0) and sun disk/rays pass (0x0D5CA0): night mode skips them completely
 X86_EXTERN_FUNC(__imp__sub_000D5AB0);
 X86_FUNC(sub_000D5AB0) {
-    if (game::Opt().night_mode) {
+    const auto* atmosphere = sunset::CurrentAtmosphere();
+    if (game::Opt().night_mode || (atmosphere && atmosphere->suppress_glare)) {
         ctx.esp += 4;
         return;
     }
@@ -488,7 +490,8 @@ X86_FUNC(sub_000D5AB0) {
 
 X86_EXTERN_FUNC(__imp__sub_000D5CA0);
 X86_FUNC(sub_000D5CA0) {
-    if (game::Opt().night_mode) {
+    const auto* atmosphere = sunset::CurrentAtmosphere();
+    if (game::Opt().night_mode || (atmosphere && !atmosphere->sun_visible)) {
         ctx.esp += 4;
         return;
     }
@@ -529,6 +532,25 @@ X86_FUNC(sub_0024ABE0) {
 X86_EXTERN_FUNC(__imp__sub_00244B70);
 X86_FUNC(sub_00244B70) {
     constexpr uint32_t kSkyColour = 0x42FE00, kSkyLoopReturn = 0x0D7792;
+    // The existing hook is cdecl(view, layer); leave the rest of the sky passes alone.
+    if (const auto* atmosphere = sunset::CurrentAtmosphere()) {
+        const uint32_t layer = kernel::R32(ctx.esp + 8);
+        if (layer <= 2 && mem::IsCommitted(kSkyColour) && mem::IsCommitted(kSkyColour + 11)) {
+            const auto& tint = layer == 0 ? atmosphere->sky : atmosphere->cloud;
+            struct RestoreSky {
+                float saved[3];
+                ~RestoreSky() { for (int i = 0; i < 3; ++i) kernel::G<float>(0x42FE00 + i*4) = saved[i]; }
+            } restore{};
+            for (int i = 0; i < 3; ++i) {
+                float& c = kernel::G<float>(kSkyColour + i*4);
+                restore.saved[i] = c;
+                c *= tint[i];
+            }
+            sunset::NoteSkyLayer(layer);
+            return __imp__sub_00244B70(ctx, base);
+        }
+        return __imp__sub_00244B70(ctx, base);
+    }
     if (!game::Opt().night_mode || kernel::R32(ctx.esp) == kSkyLoopReturn) return __imp__sub_00244B70(ctx, base);
     static const float kNight[3] = {0.10f, 0.15f, 0.32f};
     float saved[3];

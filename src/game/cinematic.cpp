@@ -54,6 +54,7 @@
 #include "kernel/memory.h"
 #include "host.h"
 #include "sunset_weather.h"
+#include "sunset_atmosphere.h"
 
 namespace game {
 
@@ -980,14 +981,19 @@ X86_FUNC(sub_000D8720) {
     if (game::g_active) game::Step(ctx);
     // Existing Xbox Black Edition frame hook. These two addresses are also used
     // by game.cpp (GameFlowManager) and replay.cpp (cFEng pause depth).
-    // Only publish/advance SunSet's own state; do not write guest memory.
+    // Advance the simulation, then scope atmosphere overrides to the world render.
+    bool atmosphere_enabled = false;
     if (sunset::Get()) {
         constexpr uint32_t kGameFlowState = 0x4936B8, kPauseDepth = 0x48E954;
-        const bool active = host::Foreground() && !app::MenuOpen() && !game::ReplayActive() &&
-            mem::IsCommitted(kGameFlowState) && mem::IsCommitted(kPauseDepth) &&
-            kernel::R32(kGameFlowState) == 6 && kernel::R32(kPauseDepth) == 0;
+        const bool world = mem::IsCommitted(kGameFlowState) && kernel::R32(kGameFlowState) == 6;
+        const bool active = world && host::Foreground() && !app::MenuOpen() && !game::ReplayActive() &&
+            mem::IsCommitted(kPauseDepth) && kernel::R32(kPauseDepth) == 0;
         sunset::WeatherFrame(active, game::g_focus_pauses.load());
+        // Keep the frozen atmosphere behind the pause menu. Manual NIGHT MODE takes precedence.
+        atmosphere_enabled = world && game::Opt().texture_packs && !game::Opt().night_mode;
     }
+    sunset::BeginAtmosphereFrame(atmosphere_enabled);
+    struct EndAtmosphere { ~EndAtmosphere() { sunset::EndAtmosphereFrame(); } } end_atmosphere;
     __imp__sub_000D8720(ctx, base);
 }
 

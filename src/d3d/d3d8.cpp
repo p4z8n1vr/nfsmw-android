@@ -18,6 +18,7 @@
 #include "core/diag.h"
 #include "d3d/gpu_frame.h"
 #include "gpu/backend.h"
+#include "sunset_atmosphere.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
 #include "xdk/d3d8.h"
@@ -1426,6 +1427,30 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
 
 // drawing
 
+// Apply only to fog-enabled draws captured inside the existing world render hook.
+// The threaded backend copies the state in Draw/SendState before returning.
+// Do not change guest registers or the persistent D3D state, and do not replace oFog.
+static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
+    if (!g_backend) return;
+    const auto* atmosphere = sunset::CurrentAtmosphere();
+    if (!atmosphere || !game::Opt().fog || !g_state.rs[gpu::kRsFogEnable]) {
+        g_backend->Draw(g_state, prim, start, count, indices);
+        return;
+    }
+    auto& color = g_state.rs[gpu::kRsFogColor];
+    auto& final_c0 = g_state.simple[gpu::kMPsFinalConstant0 / 4];
+    const bool combiner = g_state.ps &&
+        sunset::IsWorldFogCombiner(g_state.simple[gpu::kMPsFinalAbcd / 4]);
+    struct RestoreFog {
+        uint32_t& color; uint32_t& c0; uint32_t old_color, old_c0;
+        ~RestoreFog() { color = old_color; c0 = old_c0; }
+    } restore{color, final_c0, color, final_c0};
+    color = sunset::FogRgb(color, *atmosphere);
+    if (combiner) final_c0 = sunset::FogRgb(final_c0, *atmosphere);
+    sunset::NoteFogDraw(combiner);
+    g_backend->Draw(g_state, prim, start, count, indices);
+}
+
 HLE_STDCALL(D3DDevice_DrawVertices, 3) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     SyncDeferred();
@@ -1452,7 +1477,7 @@ HLE_STDCALL(D3DDevice_DrawVertices, 3) {
                      g_state.vsc[c][3]);
         }
     }
-    if (g_backend) g_backend->Draw(g_state, a[0], a[1], a[2], nullptr);
+    DrawWithAtmosphere(a[0], a[1], a[2], nullptr);
     return 0;
 }
 
@@ -1461,7 +1486,7 @@ HLE_STDCALL(D3DDevice_DrawIndexedVertices, 3) {
     SyncDeferred();
     const uint8_t* indices = a[2] ? static_cast<const uint8_t*>(HostPtr(a[2])) : nullptr;
     CountTarget(false, a[1]);
-    if (g_backend) g_backend->Draw(g_state, a[0], 0, a[1], indices);
+    DrawWithAtmosphere(a[0], 0, a[1], indices);
     return 0;
 }
 
@@ -1537,7 +1562,7 @@ void DrawUp(uint32_t prim, uint32_t count, const void* vertices, uint32_t stride
     }
     g_state.streams[0] = {UpVertices(vertices, count * stride), stride};
     CountTarget(false, count);
-    g_backend->Draw(g_state, prim, 0, count, nullptr);
+    DrawWithAtmosphere(prim, 0, count, nullptr);
     g_state.streams[0] = stream;
 }
 
@@ -1844,7 +1869,7 @@ HLE_STDCALL(D3DDevice_DrawIndexedVerticesUP, 5) {
     auto stream = g_state.streams[0];
     g_state.streams[0] = {UpVertices(HostPtr(a[3]), vertices * stride), stride};
     CountTarget(false, count);
-    g_backend->Draw(g_state, prim, 0, count, static_cast<const uint8_t*>(HostPtr(copied)));
+    DrawWithAtmosphere(prim, 0, count, static_cast<const uint8_t*>(HostPtr(copied)));
     g_state.streams[0] = stream;
     return 0;
 }
