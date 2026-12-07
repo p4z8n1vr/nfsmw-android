@@ -482,7 +482,8 @@ X86_FUNC(sub_000CDA40) {
 X86_EXTERN_FUNC(__imp__sub_000D5AB0);
 X86_FUNC(sub_000D5AB0) {
     const auto* atmosphere = sunset::CurrentAtmosphere();
-    if (game::Opt().night_mode || (atmosphere && atmosphere->suppress_glare)) {
+    const bool native_celestial = atmosphere && sunset::SkyTexturesReady() && sunset::CelestialPipelineReady();
+    if (game::Opt().night_mode || native_celestial || (atmosphere && atmosphere->suppress_glare)) {
         ctx.esp += 4;
         return;
     }
@@ -492,7 +493,12 @@ X86_FUNC(sub_000D5AB0) {
 X86_EXTERN_FUNC(__imp__sub_000D5CA0);
 X86_FUNC(sub_000D5CA0) {
     const auto* atmosphere = sunset::CurrentAtmosphere();
-    if (game::Opt().night_mode || (atmosphere && !atmosphere->sun_visible)) {
+    const bool native_celestial = atmosphere && sunset::SkyTexturesReady() && sunset::CelestialPipelineReady();
+    if (native_celestial) {
+        static bool logged = false;
+        if (!logged) { logged = true; LOGR("sunset: celestial native discs active; original sun pass suppressed"); }
+    }
+    if (game::Opt().night_mode || native_celestial || (atmosphere && !atmosphere->sun_visible)) {
         ctx.esp += 4;
         return;
     }
@@ -572,7 +578,8 @@ X86_FUNC(sub_00244B70) {
                     float fov = float(kernel::G<uint16_t>(camera + 0xC4)) * (360.0f / 65536.0f);
                     sunset::WeatherState weather;
                     if (const auto* cfg = sunset::Get(); cfg && sunset::ReadWeather(weather))
-                        sky_ready = sunset::BuildSky(weather, cfg->time.sun_azimuth, matrix, fov, sky);
+                        sky_ready = sunset::BuildSky(weather, cfg->time.sun_azimuth, matrix, fov, sky,
+                            atmosphere->suppress_glare);
                     static bool first = true;
                     if (first && sky_ready) {
                         first = false;

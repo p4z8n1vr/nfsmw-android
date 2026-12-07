@@ -71,7 +71,7 @@ struct SkyDrawConstants {
 };
 static_assert(sizeof(DrawConstants) % 16 == 0);
 static_assert(offsetof(SkyDrawConstants, sky) == sizeof(DrawConstants));
-static_assert(offsetof(SkyDrawConstants, rect) == sizeof(DrawConstants) + 7*16);
+static_assert(offsetof(SkyDrawConstants, rect) == sizeof(DrawConstants) + sizeof(sunset::SkyParams));
 static_assert(sizeof(SkyDrawConstants) <= kUboRange);
 
 // perf diagnostic: nanoseconds since t, for g_perf
@@ -935,7 +935,7 @@ constexpr uint64_t kPretransformedSalt = 0x5A5A;
 constexpr uint64_t kPointsSalt = 0x9017;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
 // Different source/preload key, independent of continuously changing weather values.
-constexpr uint64_t kSunSetSkySalt = 0x53554E534B593442ull;
+constexpr uint64_t kSunSetSkySalt = 0x53554E534B344348ull;  // 4C cloud detail v3
 
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
     uint64_t seed = sh.prog ? s.vs->hash ^ a.regs : Hash(&s.vs_handle, 4, a.regs | kDeclarationSalt);
@@ -3891,6 +3891,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         if (sky && !sh.ps) {
             LOGE("sunset: scattering shader unavailable; using 4A sky tint for this session");
             sky_disabled_ = true;
+            sunset::SetCelestialPipelineReady(false);
             sky = false;
             sh.pkey = Hash(&pk, sizeof(pk));
             EnsurePixelShader(pk, sh);
@@ -3903,10 +3904,14 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     PsoKey k;
     BuildPipelineKey(s, a, sh, k);
+    // The analytic sky is a replacement background, not a legacy cloud multiply/add pass.
+    // Do not change the guest state, depth/stencil, culling, write mask or any non-sky pipeline.
+    if (sky) k.blend = 0;
     VkPipeline pipe = last_pipe_ && !std::memcmp(&k, &last_pso_, sizeof(k)) ? last_pipe_ : EnsurePipeline(k, sh.vs, sh.ps);
     if (sky && !pipe) {
         LOGE("sunset: scattering pipeline unavailable; using 4A sky tint for this session");
         sky_disabled_ = true;
+        sunset::SetCelestialPipelineReady(false);
         sky = false;
         sh.pkey = Hash(&pk, sizeof(pk));
         EnsurePixelShader(pk, sh);
@@ -4032,6 +4037,51 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         vkCmdDrawIndexed(Cb(), a.index_count, 1, 0, a.base_vertex, 0);
     } else {
         vkCmdDraw(Cb(), a.draw_count, 1, 0, 0);
+    }
+    if (sky) {
+        sunset::SetCelestialPipelineReady(true);
+        const auto& params=s.sunset_sky;
+        const int role=int(params[5][3]);
+        if (role==1) {
+            static bool cloud_logged=false;
+            if (!cloud_logged) {
+                cloud_logged=true;
+                LOGR("sunset: sky composite cloud v3 rgba=%.3f/%.3f/%.3f/%.3f sun_radius=%.4f",
+                     double(params[10][0]),double(params[10][1]),double(params[10][2]),double(params[10][3]),double(params[9][0]));
+            }
+        }
+        static unsigned roles_seen=0;
+        if (role>=1 && role<=3 && !(roles_seen & (1u<<role))) {
+            roles_seen|=1u<<role;
+            LOGR("sunset: sky composite recorded role=%d original_blend=%u depth=%u write=%u target=%08X",
+                 role,SimpleState(s,kMBlendEnable),s.rs[kRsZEnable],SimpleState(s,kMZWriteEnable),s.rt.data);
+        }
+        if (role==1 && s.viewport.h) {
+            const float aspect=float(s.viewport.w)/float(s.viewport.h);
+            const auto sun=sunset::ProjectSkyBody(params,aspect,false);
+            const auto moon=sunset::ProjectSkyBody(params,aspect,true);
+            const int ss=params[9][2]>.01f?sun.status:-1;
+            const int ms=params[9][3]*params[8][3]>.01f?moon.status:-1;
+            static int previous_projection=-99;
+            static auto last_projection=std::chrono::steady_clock::time_point{};
+            const int projection=(ss+1)*4+ms+1;
+            const auto now=std::chrono::steady_clock::now();
+            if (projection!=previous_projection && now-last_projection>=std::chrono::seconds(1)) {
+                previous_projection=projection; last_projection=now;
+                LOGR("sunset: celestial projection sun=%d ndc=%.3f/%.3f moon=%d ndc=%.3f/%.3f (-1 hidden,0 behind,1 outside,2 inside)",
+                     ss,double(sun.x),double(sun.y),ms,double(moon.x),double(moon.y));
+            }
+        }
+        // Render-thread diagnostics, keyed to meaningful visibility changes.
+        static int previous = -1;
+        const auto& p = s.sunset_sky;
+        const int visible = (p[9][2] > 0.01f ? 1 : 0) | (p[9][3]*p[8][3] > 0.01f ? 2 : 0);
+        if (visible != previous) {
+            previous = visible;
+            LOGR("sunset: celestial draw recorded sun_dir=%.3f/%.3f/%.3f sun=%.3f halo=%.3f moon=%.3f moon_radius=%.4f moon_rgba=%.3f/%.3f/%.3f/%.3f",
+                 double(p[2][0]),double(p[2][1]),double(p[2][2]),double(p[9][2]),double(p[7][3]),
+                 double(p[9][3]*p[8][3]),double(p[9][1]),double(p[8][0]),double(p[8][1]),double(p[8][2]),double(p[8][3]));
+        }
     }
 }
 

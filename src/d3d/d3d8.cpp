@@ -1433,31 +1433,36 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
 // Do not change guest registers or the persistent D3D state, and do not replace oFog.
 static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (!g_backend) return;
-    // Copy sky data only for scoped sky draws. Threaded::Draw captures State synchronously.
+    // All verified sky geometry on the player target uses one analytic background.
+    // Legacy clouds are intentionally not composited during this visual isolation pass.
     const auto submit = [&] {
-        const auto* sky = sunset::CurrentSky();
-        if (!sky && sunset::CurrentAtmosphere() && g_state.rt.data) {
+        const sunset::SkyParams* sky = nullptr;
+        int role=0;
+        if (sunset::CurrentAtmosphere() && g_state.rt.data) {
             const auto* deferred = sunset::DeferredSky(mem::VirtualFromPhysical(g_state.rt.data));
             if (deferred) {
                 const auto role_of = [&](size_t stage) {
                     const uint32_t h=g_state.textures[stage];
-                    if (!h || h>0xffffffebu || !mem::IsCommitted(h) || !mem::IsCommitted(h+19)) return 0;
-                    // Most draws have unrelated textures: no Describe or format checks until the address matches.
+                    if (!h) return 0;
+                    if (h>0xffffffebu || !mem::IsCommitted(h) || !mem::IsCommitted(h+19)) return -1;
                     const uint32_t data=mem::VirtualFromPhysical(R32(h+4));
-                    if (!sunset::SkyTextureDataRole(data)) return 0;
-                    gpu::TextureDesc d;
-                    if (!gpu::Describe(h,d) || d.cube || d.depth!=1) return 0;
-                    return sunset::SkyTextureRole({d.data,d.format,d.width,d.height});
+                    if (!sunset::SkyTextureDataRole(data)) return -1;
+                    gpu::TextureDesc desc;
+                    if (!gpu::Describe(h,desc) || desc.cube || desc.depth!=1) return -1;
+                    const int r=sunset::SkyTextureRole({desc.data,desc.format,desc.width,desc.height});
+                    return r?r:-1;
                 };
                 const int r0=role_of(0), r1=role_of(1);
-                const bool gradient=r0==1 || r1==1;
-                if (gradient && r0!=2 && r1!=2 && role_of(2)!=2 && role_of(3)!=2) {
-                    sky=deferred;
-                    static unsigned matched_logs=0;
-                    if (matched_logs<4) {
-                        ++matched_logs;
-                        LOGR("sunset: scattering deferred gradient matched target=%08X tex=%08X/%08X",
-                             g_state.rt.data,g_state.textures[0],g_state.textures[1]);
+                if (r0>0 || r1>0) {
+                    const std::array<int,4> roles{r0,r1,role_of(2),role_of(3)};
+                    role=sunset::ClassifySkyDraw(roles);
+                    if (role) sky=deferred;
+                    else {
+                        static unsigned rejected=0;
+                        if (rejected<6) {
+                            ++rejected;
+                            LOGR("sunset: sky composite rejected mixed textures roles=%d/%d/%d/%d",roles[0],roles[1],roles[2],roles[3]);
+                        }
                     }
                 }
             }
@@ -1466,19 +1471,13 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
             struct RestoreSkyState {
                 sunset::SkyParams& target;
                 sunset::SkyParams before;
-                ~RestoreSkyState() { target = before; }
-            } restore{g_state.sunset_sky, g_state.sunset_sky};
-            g_state.sunset_sky = *sky;
-            static unsigned sky_submit_logs = 0;
-            if (sky_submit_logs < 4) {
-                ++sky_submit_logs;
-                LOGR("sunset: scattering submit prim=%u count=%u vs=%08X rt=%08X viewport=%ux%u marker=%.1f",
-                     prim, count, g_state.vs_handle, g_state.rt.data, g_state.viewport.w, g_state.viewport.h,
-                     double(g_state.sunset_sky[0][3]));
-            }
-            g_backend->Draw(g_state, prim, start, count, indices);
+                ~RestoreSkyState() { target=before; }
+            } restore{g_state.sunset_sky,g_state.sunset_sky};
+            g_state.sunset_sky=*sky;
+            g_state.sunset_sky[5][3]=float(role); // unused camera padding, diagnostic only
+            g_backend->Draw(g_state,prim,start,count,indices);
         } else {
-            g_backend->Draw(g_state, prim, start, count, indices);
+            g_backend->Draw(g_state,prim,start,count,indices);
         }
     };
     const auto* atmosphere = sunset::CurrentAtmosphere();
