@@ -47,4 +47,9 @@ const SkyParams* DeferredSky(uint32_t target_data) noexcept;
 // Inject a dedicated atmosphere fragment variant, preserving original alpha/depth.
 // Empty result means that the expected generated HLSL layout was not found.
 std::string SkyPixelHlsl(std::string source);
+// A dedicated fragment variant uses the same sky constants, but only the two
+// host panorama descriptors; no Xbox texture sampling or alpha-kill.
+std::string SkyPanoramaPixelHlsl(std::string source, size_t base_float4s, bool rain_texture);
+// Exact 2x2 box-filter mip for opaque BGRA panorama data. Returns empty on invalid input.
+std::vector<uint8_t> DownsampleSkyBgra(const std::vector<uint8_t>& pixels, uint32_t w, uint32_t h);
 }

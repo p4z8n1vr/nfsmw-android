@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cmath>
 #include <numbers>
+#include <limits>
 namespace sunset {
 namespace {
 thread_local const SkyParams* g_sky = nullptr;
@@ -280,5 +281,90 @@ float3 sunset_atmosphere(float2 pixel) {
     }
     if(!One(s,"return outc;\n}","outc.rgb = sunset_atmosphere(i.pos.xy);\nreturn outc;\n}"))return {};
     return s;
+}
+
+std::vector<uint8_t> DownsampleSkyBgra(const std::vector<uint8_t>& src, uint32_t w, uint32_t h) {
+    if (!w || !h || w>4096 || h>4096 || (w>1 && w%2) || (h>1 && h%2) ||
+        src.size()!=size_t(w)*h*4 || (w==1 && h==1)) return {};
+    const uint32_t dw=std::max(w/2,1u), dh=std::max(h/2,1u);
+    std::vector<uint8_t> dst(size_t(dw)*dh*4);
+    for(uint32_t y=0;y<dh;++y) for(uint32_t x=0;x<dw;++x) {
+        const uint32_t x0=x*2,y0=y*2,x1=std::min(x0+1,w-1),y1=std::min(y0+1,h-1);
+        for(size_t k=0;k<4;++k) {
+            unsigned sum=unsigned(src[(size_t(y0)*w+x0)*4+k])+src[(size_t(y0)*w+x1)*4+k]+
+                         src[(size_t(y1)*w+x0)*4+k]+src[(size_t(y1)*w+x1)*4+k];
+            dst[(size_t(y)*dw+x)*4+k]=uint8_t((sum+2)/4);
+        }
+    }
+    return dst;
+}
+std::string SkyPanoramaPixelHlsl(std::string source,size_t base_float4s,bool rain_texture) {
+    // Reuse the tested camera, scattering and celestial math, not the guest
+    // combiner body. Standalone fragment shader only consumes SV_Position.
+    if (!base_float4s || base_float4s>160) return {};
+    source=SkyPixelHlsl(std::move(source));
+    const auto begin=source.find("float3 sunset_atmosphere(float2 pixel) {");
+    const auto end=source.find("float4 main(VOut i, bool front");
+    if(begin==std::string::npos || end==std::string::npos || end<=begin) return {};
+    std::string body=source.substr(begin,end-begin);
+    const auto cloud=body.find("    // Cloud plane direction is independent of camera rotation;");
+    const auto ret=body.find("    return saturate(color);",cloud);
+    if(cloud==std::string::npos || ret==std::string::npos) return {};
+    body.erase(cloud,ret-cloud);
+    const std::string panorama=R"HLSL(
+    // Original SunSet equirectangular sky images are opaque RGB, not cloud masks.
+    // Sample their upper hemisphere; wrap longitude, clamp latitude. One full
+    // turn in 3600 active seconds matches the bounded CPU clock without a jump.
+    const float pi=3.141592653589793;
+    float longitude=atan2(ray.y,ray.x)/(2*pi)+0.5-sunset_sky[11].w/3600.0;
+    float latitude=acos(clamp(ray.z,-1.0,1.0))/pi;
+    float2 uv=float2(longitude,latitude);
+    // atan2 has a seam: correct longitude derivatives before SampleGrad.
+    float2 dx=ddx(uv),dy=ddy(uv);
+    dx.x-=round(dx.x);dy.x-=round(dy.x);
+    float3 clearSky=ssClear.SampleGrad(ssSampler,uv,dx,dy).rgb;
+    float3 rainSky=RAIN_SAMPLE;
+    float3 photo=lerp(clearSky,rainSky,rain);
+    float lum=dot(photo,float3(0.299,0.587,0.114));
+    // Preserve the photographic cloud texture, but adapt the baked daylight
+    // to SunSet weather. Night intensity is based on configured cloud RGB.
+    float3 tint=saturate(sunset_sky[10].rgb);
+    float3 dayPhoto=photo*lerp(float3(0.75,0.75,0.75),tint*1.25,0.55);
+    // The opaque daylight photograph is not a physical cloud mask. At night,
+    // remap its luminance to retain detail instead of multiplying two dark
+    // values. The blue floor and contrast are an Android artistic calibration.
+    // The clear panorama's upper hemisphere has median luminance 0.446;
+    // the rain panorama's is 0.500. Expand the useful central tonal range.
+    float detail=smoothstep(lerp(0.30,0.33,rain),lerp(0.60,0.61,rain),lum);
+    float3 nightFloor=max(tint*0.55,float3(0.026,0.039,0.065));
+    float3 nightCloud=max(tint*2.0,float3(0.16,0.21,0.30));
+    float3 nightPhoto=lerp(nightFloor,nightCloud,detail);
+    // Broad, subtle lunar illumination of the cloud relief; no extra disc.
+    float moonFacing=pow(saturate(-mu),4.0)*saturate(sunset_sky[9].w*sunset_sky[8].w);
+    nightPhoto+=float3(0.018,0.022,0.028)*detail*moonFacing*lerp(1.0,0.35,rain);
+    // Preserve the existing daytime response. Blend smoothly through twilight.
+    float3 litPhoto=lerp(nightPhoto,dayPhoto,daylight);
+    float horizonFade=lerp(smoothstep(0.0,0.020,h),smoothstep(0.0,0.12,h),daylight);
+    float weight=horizonFade*lerp(0.80,0.94,rain);
+    // A dark but nonzero horizon avoids losing all visible detail at low elevation.
+    float3 nightHorizon=max(color,float3(0.025,0.035,0.055));
+    color=lerp(nightHorizon,color,daylight);
+    color=lerp(color,litPhoto,weight);
+    // The opaque panorama has no true cloud coverage. A conservative chroma
+    // estimate attenuates discs in clouds; it is not physical optical depth.
+    float cloudEstimate=saturate(1.0-3.0*(max(photo.r,max(photo.g,photo.b))-min(photo.r,min(photo.g,photo.b))));
+    float transmission=lerp(1.0,0.48,cloudEstimate*saturate(sunset_sky[10].w));
+    transmission*=lerp(1.0,0.25,rain);
+)HLSL";
+    std::string insert=panorama;
+    if(!One(insert,"RAIN_SAMPLE",rain_texture?"ssRain.SampleGrad(ssSampler,uv,dx,dy).rgb":"clearSky"))return {};
+    if(!One(body,"    // Angular-distance masks use derivatives",insert+"    // Angular-distance masks use derivatives"))return {};
+    if(!One(body,"saturate(sunMask)","saturate(sunMask*transmission)"))return {};
+    if(!One(body,"saturate(moonMask)","saturate(moonMask*transmission)"))return {};
+    if(!One(body,"saturate(halo*0.45)","saturate(halo*0.45*transmission)"))return {};
+    return "cbuffer DC : register(b1) {\n    float4 unusedBase["+std::to_string(base_float4s)+
+        "];\n    float4 sunset_sky[12];\n    float4 sunset_rect;\n};\n"
+        "Texture2D ssClear : register(t0);\nTexture2D ssRain : register(t1);\nSamplerState ssSampler : register(s0);\n"+
+        body+"\nfloat4 main(float4 pos : SV_Position) : SV_Target { return float4(sunset_atmosphere(pos.xy),1.0); }\n";
 }
 }

@@ -935,7 +935,9 @@ constexpr uint64_t kPretransformedSalt = 0x5A5A;
 constexpr uint64_t kPointsSalt = 0x9017;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
 // Different source/preload key, independent of continuously changing weather values.
-constexpr uint64_t kSunSetSkySalt = 0x53554E534B344348ull;  // 4C cloud detail v3
+constexpr uint64_t kSunSetSkySalt = 0x53554E534B344348ull;  // unchanged procedural fallback
+constexpr uint64_t kSunSetPanoramaSalt = 0x53554E534B34444Dull; // 4D1 night calibration v3, rain enabled
+constexpr uint64_t kSunSetDryPanoramaSalt = 0x53554E534B34444Eull;
 
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
     uint64_t seed = sh.prog ? s.vs->hash ^ a.regs : Hash(&s.vs_handle, 4, a.regs | kDeclarationSalt);
@@ -1482,6 +1484,11 @@ private:
     bool last_sky_ = false;
     bool sky_disabled_ = false;
     bool sky_logged_ = false;
+    bool sky_panorama_attempted_ = false, sky_panorama_ready_ = false, sky_panorama_rain_ = false;
+    Image sky_panorama_[2];
+    VkSampler sky_panorama_sampler_ = VK_NULL_HANDLE;
+    bool LoadSkyPanorama(Image& image, const std::filesystem::path& path, uint32_t cap);
+    void EnsureSkyPanoramas();
     uint64_t last_pkey_ = 0, last_ph_ = 0;
     VkShaderModule last_ps_ = VK_NULL_HANDLE;
     PsoKey last_pso_{};
@@ -3384,6 +3391,79 @@ void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawS
     }
 }
 
+// The original TPK contains two 4096x2048 BGRA panoramas, each with one
+// level. Use existing upload/retire paths and generate a complete mip chain.
+bool VulkanBackend::LoadSkyPanorama(Image& image,const std::filesystem::path& path,uint32_t cap) {
+    std::error_code ec;
+    if (std::filesystem::file_size(path,ec)!=33554560ull || ec) return false;
+    auto im=ReadRepImage(path.string(),true,4096);
+    if (!im || im->host!=Host::BGRA8 || im->w!=4096 || im->h!=2048 || im->levels.size()!=1 ||
+        im->levels[0].size()!=size_t(4096)*2048*4) return false;
+    auto pixels=std::move(im->levels[0]);
+    uint32_t w=im->w,h=im->h;
+    while (w>cap) {
+        pixels=sunset::DownsampleSkyBgra(pixels,w,h);
+        w=std::max(w/2,1u);h=std::max(h/2,1u);
+        if (pixels.empty()) return false;
+    }
+    uint32_t levels=1;
+    for (uint32_t n=std::max(w,h);n>1;n/=2) ++levels;
+    if (!CreateImage(image,kBgra,w,h,1,1,levels,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                     VK_IMAGE_VIEW_TYPE_2D,false)) return false;
+    Transition(image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    uint32_t mw=w,mh=h;
+    size_t bytes=0;
+    for (uint32_t l=0;l<levels;++l) {
+        if (pixels.size()!=size_t(mw)*mh*4) {Retire(image);return false;}
+        // Large levels get their own staging buffer via Upload; no fixed ring overflow.
+        auto a=Upload(pixels.size(),16);
+        if (!a.cpu) {Retire(image);return false;}
+        std::memcpy(a.cpu,pixels.data(),pixels.size());
+        VkBufferImageCopy copy{a.off,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,l,0,1},{0,0,0},{mw,mh,1}};
+        vkCmdCopyBufferToImage(Cb(),a.buf,image.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+        bytes+=pixels.size();
+        if (l+1<levels) {
+            pixels=sunset::DownsampleSkyBgra(pixels,mw,mh);
+            mw=std::max(mw/2,1u);mh=std::max(mh/2,1u);
+        }
+    }
+    Transition(image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    LOGR("sunset: panorama uploaded %s %ux%u levels=%u bytes=%zu",path.filename().string().c_str(),w,h,levels,bytes);
+    return true;
+}
+void VulkanBackend::EnsureSkyPanoramas() {
+    if (sky_panorama_attempted_) return;
+    sky_panorama_attempted_=true;
+    try {
+        const auto* cfg=sunset::Get();
+        if (!cfg) return;
+        sky_panorama_rain_=cfg->settings.At("Rain").At("RainCloudsTexture").Boolean();
+        const auto root=cfg->resource_root/"textures";
+        // Keep full originals on disk. Cap once at startup using the selected
+        // texture resolution, defaulting to 2048 for the mobile renderer.
+        uint32_t cap=game::Opt().texture_resolution;
+        cap=cap?std::clamp(cap,512u,4096u):2048u;
+        VkSamplerCreateInfo sd{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sd.minFilter=sd.magFilter=VK_FILTER_LINEAR;
+        sd.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sd.addressModeU=VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sd.addressModeV=sd.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sd.maxLod=VK_LOD_CLAMP_NONE;
+        sky_panorama_sampler_=Sampler(sd);
+        sky_panorama_ready_=sky_panorama_sampler_ && LoadSkyPanorama(sky_panorama_[0],root/"c55c18e3.dds",cap) &&
+            (!sky_panorama_rain_ || LoadSkyPanorama(sky_panorama_[1],root/"93134bec.dds",cap));
+    } catch (const std::exception& e) {
+        LOGE("sunset: panorama initialization failed: %s",e.what());
+        sky_panorama_ready_=false;
+    }
+    if (!sky_panorama_ready_) {
+        Retire(sky_panorama_[0]);Retire(sky_panorama_[1]);
+        LOGR("sunset: panorama unavailable; keeping procedural 4C sky");
+    } else {
+        LOGR("sunset: panorama ready; rain_texture=%d",int(sky_panorama_rain_));
+    }
+}
+
 void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky) {
     if (auto it = shader_src_.find(sh.pkey ^ kPixelKeySalt); it != shader_src_.end()) {
         sh.ph = it->second;
@@ -3397,7 +3477,8 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool 
     }
     std::string src = PixelHlsl(pk);
     if (sky) {
-        src = sunset::SkyPixelHlsl(std::move(src));
+        src = sky_panorama_ready_ ? sunset::SkyPanoramaPixelHlsl(std::move(src),sizeof(DrawConstants)/16,sky_panorama_rain_)
+                                 : sunset::SkyPixelHlsl(std::move(src));
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
     }
     sh.ps = Module(src, "main", vkshader::Stage::Pixel, sh.ph);
@@ -3881,12 +3962,14 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                a.topology == Topology::Triangles && s.viewport.w && s.viewport.h;
     if (log_sky) LOGR("sunset: scattering eligible=%d disabled=%d color_target=%d pretransformed=%d topology=%u",
                       int(sky), int(sky_disabled_), int(draw_rt_ != nullptr), int(a.pretransformed), uint32_t(a.topology));
+    if (sky) EnsureSkyPanoramas();
     if (last_ps_ && last_sky_ == sky && !std::memcmp(&pk, &last_pk_, sizeof(pk))) {
         sh.pkey = last_pkey_;
         sh.ph = last_ph_;
         sh.ps = last_ps_;
     } else {
-        sh.pkey = Hash(&pk, sizeof(pk)) ^ (sky ? kSunSetSkySalt : 0);
+        const uint64_t salt = sky_panorama_ready_ ? (sky_panorama_rain_ ? kSunSetPanoramaSalt : kSunSetDryPanoramaSalt) : kSunSetSkySalt;
+        sh.pkey = Hash(&pk, sizeof(pk)) ^ (sky ? salt : 0);
         EnsurePixelShader(pk, sh, sky);
         if (sky && !sh.ps) {
             LOGE("sunset: scattering shader unavailable; using 4A sky tint for this session");
@@ -3998,6 +4081,11 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     bool clamp = AnyStageWraps(s) && UnitTexcoords(a);
     VkSampler samplers[4];
     for (int i = 0; i < 4; i++) samplers[i] = StageSampler(s, i, stages, clamp);
+    if (sky && sky_panorama_ready_) {
+        stages.view[0]=sky_panorama_[0].view;
+        stages.view[1]=sky_panorama_[sky_panorama_rain_?1:0].view;
+        samplers[0]=samplers[1]=sky_panorama_sampler_;
+    }
     VkDescriptorSet set = Set(stages.view, samplers);
 
     // the rendering
@@ -4046,7 +4134,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             static bool cloud_logged=false;
             if (!cloud_logged) {
                 cloud_logged=true;
-                LOGR("sunset: sky composite cloud v3 rgba=%.3f/%.3f/%.3f/%.3f sun_radius=%.4f",
+                LOGR("sunset: sky 4D1 night calibration v3 panorama=%d rgba=%.3f/%.3f/%.3f/%.3f sun_radius=%.4f",int(sky_panorama_ready_),
                      double(params[10][0]),double(params[10][1]),double(params[10][2]),double(params[10][3]),double(params[9][0]));
             }
         }
