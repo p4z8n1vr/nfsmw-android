@@ -52,6 +52,8 @@
 #include "cpu/x86_ops.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
+#include "host.h"
+#include "sunset_weather.h"
 
 namespace game {
 
@@ -976,6 +978,16 @@ X86_FUNC(sub_000D8720) {
         if (!game::g_active && game::g_request_menu) game::g_reopen_menu = true;  // no camera: the menu back next frame
     }
     if (game::g_active) game::Step(ctx);
+    // Existing Xbox Black Edition frame hook. These two addresses are also used
+    // by game.cpp (GameFlowManager) and replay.cpp (cFEng pause depth).
+    // Only publish/advance SunSet's own state; do not write guest memory.
+    if (sunset::Get()) {
+        constexpr uint32_t kGameFlowState = 0x4936B8, kPauseDepth = 0x48E954;
+        const bool active = host::Foreground() && !app::MenuOpen() && !game::ReplayActive() &&
+            mem::IsCommitted(kGameFlowState) && mem::IsCommitted(kPauseDepth) &&
+            kernel::R32(kGameFlowState) == 6 && kernel::R32(kPauseDepth) == 0;
+        sunset::WeatherFrame(active, game::g_focus_pauses.load());
+    }
     __imp__sub_000D8720(ctx, base);
 }
 
