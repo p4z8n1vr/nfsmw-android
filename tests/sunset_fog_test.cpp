@@ -1,0 +1,33 @@
+#include "sunset_fog.h"
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <limits>
+using namespace sunset;
+int main(){
+    WeatherState w{};
+    w.values[size_t(WeatherField::FogStart)][0]=150;
+    w.values[size_t(WeatherField::FogEnd)][0]=500;
+    w.values[size_t(WeatherField::FogPower)][0]=.5f;
+    w.values[size_t(WeatherField::FogExponent)][0]=.8f;
+    auto p=BuildFog(w);assert(ValidFog(p));
+    auto u=MakeFogUniform(p,0,0);assert(u.reference[2]==1);
+    for(int i=0;i<=100;i++){float a=i/100.f;assert(std::abs(RemapFogAmount(a,u)-a)<1e-5f);}
+    u=MakeFogUniform(p,150,500);assert(u.reference[2]==0);
+    auto night=MakeFogUniform({150,750,.2f,.8f},150,500);
+    auto rain=MakeFogUniform({30,150,.7f,.6f},150,500);
+    assert(RemapFogAmount(.5f,night)<.5f&&RemapFogAmount(.5f,rain)>.5f);
+    assert(RemapFogAmount(0,rain)==0&&RemapFogAmount(1,rain)==1);
+    assert(RemapFogAmount(.5f,MakeFogUniform({150,500,0,.8f},150,500))==0);
+    assert(!ValidFog({500,150,.5f,.8f}));assert(!ValidFog({0,500,.5f,NAN}));
+    assert(RemapFogAmount(.3f,MakeFogUniform({0,0,0,0},0,0))==.3f);
+    assert(RemapFogAmount(NAN,u)==0);
+    std::string src="cbuffer DC {\n    float4 vattr[16];\n};\nfloat4 outc;\noutc.rgb = max(float4(0,0,0,0).rgb, 0) + lerp(max(r0.rgb, 0), max(pc[16].rgb, 0), max(fogin.aaa, 0));\noutc.a = max(r0.a, 0);\nalphatest(outc.a);\nreturn outc;\n";
+    auto shader=FogPixelHlsl(src);assert(!shader.empty());
+    assert(shader.find("float4 sunset_fog_reference;")!=std::string::npos);
+    assert(shader.find("proxyDistance")!=std::string::npos);
+    assert(shader.find("outc.a = max(r0.a, 0);")!=std::string::npos);
+    assert(shader.find("alphatest(outc.a);")!=std::string::npos);
+    assert(FogPixelHlsl(src+src).empty()&&FogPixelHlsl("invalid").empty());
+    std::cout<<"PASS: reference mapping, noon identity, night/rain, invalid values, isolated HLSL final combiner\n";
+}

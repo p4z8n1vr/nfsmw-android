@@ -192,6 +192,8 @@ struct State {
     float zscale = 16777215.0f;  // depth buffer units per 1.0
     // Host-only sky draw metadata, copied by render_thread.cpp's final StateRanges entry.
     std::array<std::array<float, 4>, 12> sunset_sky{};
+    // Host-only weather fog parameters, captured with the queued draw.
+    std::array<float,4> sunset_fog{};
 };
 
 }  // namespace gpu
