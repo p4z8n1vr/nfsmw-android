@@ -1492,8 +1492,10 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
     struct RestoreFog {
         uint32_t& color; uint32_t& c0; uint32_t old_color, old_c0;
         sunset::FogParams& fog; sunset::FogParams old_fog;
-        ~RestoreFog() { color = old_color; c0 = old_c0; fog = old_fog; }
-    } restore{color, final_c0, color, final_c0, g_state.sunset_fog, g_state.sunset_fog};
+        sunset::WorldLightTint& light; sunset::WorldLightTint old_light;
+        ~RestoreFog() { color = old_color; c0 = old_c0; fog = old_fog; light = old_light; }
+    } restore{color, final_c0, color, final_c0, g_state.sunset_fog, g_state.sunset_fog,
+              g_state.sunset_world_light, g_state.sunset_world_light};
     // D3DFOG_NONE is the guest's vertex fog factor. Other fog modes keep
     // their original calculation: their alpha conventions are not verified.
     if (combiner) {
@@ -1504,7 +1506,10 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
                  g_state.rs[gpu::kRsFogTableMode],g_state.rs[gpu::kRsZEnable],
                  g_state.simple[gpu::kMBlendEnable/4],g_state.rt.data,g_state.viewport.w,g_state.viewport.h);
         }
-        if (!g_state.rs[gpu::kRsFogTableMode]) g_state.sunset_fog=atmosphere->distance_fog;
+        if (!g_state.rs[gpu::kRsFogTableMode]) {
+            g_state.sunset_fog=atmosphere->distance_fog;
+            g_state.sunset_world_light=atmosphere->world_light;
+        }
     }
     color = sunset::FogRgb(color, *atmosphere);
     if (combiner) final_c0 = sunset::FogRgb(final_c0, *atmosphere);

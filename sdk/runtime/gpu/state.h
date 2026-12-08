@@ -194,6 +194,8 @@ struct State {
     std::array<std::array<float, 4>, 12> sunset_sky{};
     // Host-only weather fog parameters, captured with the queued draw.
     std::array<float,4> sunset_fog{};
+    // host-only, captured with queued world draws.
+    std::array<float,4> sunset_world_light{1.f,1.f,1.f,0.f};
 };
 
 }  // namespace gpu

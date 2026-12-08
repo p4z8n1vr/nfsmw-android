@@ -62,6 +62,12 @@ WeatherEngine::WeatherEngine(const Config& config, uint32_t seed, double local_d
     else if (time_.real_time && std::isfinite(local_day) && local_day >= 0) state_.time = Wrap(local_day);
     else if (time_.random_startup_time) state_.time = Uniform();
     Enter(RainPhase::Dry);
+    // sample clear noon with the runtime interpolation, regardless of startup time.
+    const double initial_time = state_.time;
+    state_.time = .5;
+    Sample();
+    state_.clear_noon_light = WorldLightEnergy(state_);
+    state_.time = initial_time;
     Sample();
 }
 

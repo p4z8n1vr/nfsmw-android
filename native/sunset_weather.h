@@ -2,6 +2,8 @@
 
 #include "sunset_config.h"
 
+#include <algorithm>
+#include <cmath>
 #include <array>
 #include <cstdint>
 #include <random>
@@ -52,10 +54,30 @@ struct WeatherState {
     RainPhase phase = RainPhase::Dry;
     uint64_t lightning_serial = 0; // event counter, not a rendered flash
     WeatherSample values{};
+    WeatherVector clear_noon_light{};
     const WeatherVector& At(WeatherField field) const noexcept {
         return values[static_cast<size_t>(field)];
     }
 };
+
+// compatibility proxy for already shaded guest RGB, not directional lighting.
+inline WeatherVector WorldLightEnergy(const WeatherState& w) noexcept {
+    const auto& ambient = w.At(WeatherField::AmbientColor);
+    const auto& diffuse = w.At(WeatherField::DiffuseColor);
+    const float ai = w.At(WeatherField::AmbientIntensity)[0];
+    const float di = w.At(WeatherField::DiffuseIntensity)[0];
+    if (!std::isfinite(ai) || !std::isfinite(di) || ai < 0.f || di < 0.f)
+        return {-1.f,-1.f,-1.f,0.f};
+    WeatherVector result{};
+    for (size_t i=0; i<3; ++i) {
+        if (!std::isfinite(ambient[i]) || !std::isfinite(diffuse[i]) ||
+            ambient[i]<0.f || diffuse[i]<0.f)
+            return {-1.f,-1.f,-1.f,0.f};
+        result[i] = std::min(ambient[i],4.f)*std::min(ai,8.f) +
+            .35f*std::min(diffuse[i],4.f)*std::min(di,8.f);
+    }
+    return result;
+}
 
 // Provisional Android calibration, not a verified vanilla PC day length.
 inline constexpr double kDaySeconds = 1800.0;

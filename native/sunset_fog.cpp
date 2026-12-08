@@ -24,11 +24,27 @@ FogParams BuildFog(const WeatherState& w) noexcept {
                  w.At(WeatherField::FogPower)[0],w.At(WeatherField::FogExponent)[0]};
     return ValidFog(p)?p:FogParams{};
 }
-FogUniform MakeFogUniform(const FogParams& p,float start,float end) noexcept {
+WorldLightTint BuildWorldLightTint(const WeatherState& w) noexcept {
+    constexpr WorldLightTint neutral{1.f,1.f,1.f,0.f};
+    const auto energy = WorldLightEnergy(w);
+    const auto& reference = w.clear_noon_light;
+    for (size_t i=0; i<3; ++i)
+        if (!std::isfinite(reference[i]) || reference[i]<=.0001f ||
+            !std::isfinite(energy[i]) || energy[i]<0.f)
+            return neutral;
+    WorldLightTint result=neutral;
+    for (size_t i=0; i<3; ++i)
+        result[i]=std::clamp(energy[i]/reference[i],.08f,1.6f);
+    return result;
+}
+FogUniform MakeFogUniform(const FogParams& p,float start,float end,
+                          const WorldLightTint& light) noexcept {
     FogUniform u{};
     if(!ValidFog(p))return u;
     const bool guest=Range(start,end);
     u.params=p;
+    for (size_t i=0; i<3; ++i)
+        u.light[i]=std::isfinite(light[i])?std::clamp(light[i],.08f,1.6f):1.f;
     u.reference={guest?start:kReferenceStart,guest?end:kReferenceEnd,guest?0.f:1.f,0.f};
     return u;
 }
@@ -46,15 +62,16 @@ float RemapFogAmount(float amount,const FogUniform& u) noexcept {
     return std::min(Sat(result),gate);
 }
 std::string FogPixelHlsl(std::string s) {
-    if(!ReplaceOne(s,"    float4 vattr[16];\n","    float4 vattr[16];\n    float4 sunset_fog;\n    float4 sunset_fog_reference;\n"))return {};
-    // Change the final A input only; all intermediate combiners, texture alpha,
-    // alpha test, final alpha, and ordinary shader outputs remain untouched.
+    if(!ReplaceOne(s,"    float4 vattr[16];\n","    float4 vattr[16];\n    float4 sunset_fog;\n    float4 sunset_fog_reference;\n    float4 sunset_world_light;\n"))return {};
+    // modulate shaded world RGB before fog composition; preserve final alpha
+    // and intermediate combiners.
     constexpr const char* old="outc.rgb = max(float4(0,0,0,0).rgb, 0) + lerp(max(r0.rgb, 0), max(pc[16].rgb, 0), max(fogin.aaa, 0));\n";
     constexpr const char* replacement=R"HLSL(    float guestAmount=saturate(fogin.a);
     float proxyDistance=lerp(sunset_fog_reference.x,sunset_fog_reference.y,guestAmount);
     float amount=saturate((proxyDistance-sunset_fog.x)/max(sunset_fog.y-sunset_fog.x,1.0));
     amount=min(saturate(pow(amount,sunset_fog.w/0.8)*(sunset_fog.z/0.5)),saturate(guestAmount/0.05));
-    outc.rgb = lerp(max(r0.rgb,0),max(pc[16].rgb,0),amount);
+    float3 litWorld=max(r0.rgb,0)*sunset_world_light.rgb;
+    outc.rgb = lerp(litWorld,max(pc[16].rgb,0),amount);
 )HLSL";
     if(!ReplaceOne(s,old,replacement))return {};
     return s;

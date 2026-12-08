@@ -11,6 +11,7 @@ float Safe(float x, float fallback, float hi=1.0f) noexcept {
 Atmosphere BuildAtmosphere(const WeatherState& state, bool disable_vanilla_glare) noexcept {
     Atmosphere a;
     a.distance_fog=BuildFog(state);
+    a.world_light=BuildWorldLightTint(state);
     // Neutral multipliers at the stock 1.15.2 clear noon keyframe. FogColor is a proxy for
     // the horizon hue, not an analytic scattering coefficient. Keep the original dome mesh,
     // UVs, texture alpha and vertex lighting until a dedicated atmospheric shader exists.

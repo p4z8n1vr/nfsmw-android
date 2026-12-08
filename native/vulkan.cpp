@@ -78,7 +78,8 @@ struct FogDrawConstants {
     DrawConstants base;
     sunset::FogUniform fog;
 };
-static_assert(sizeof(sunset::FogUniform)==32);
+static_assert(sizeof(sunset::FogUniform)==48);
+static_assert(offsetof(sunset::FogUniform,light)==32);
 static_assert(offsetof(FogDrawConstants,fog)==sizeof(DrawConstants));
 static_assert(sizeof(FogDrawConstants)<=kUboRange);
 
@@ -942,7 +943,7 @@ constexpr uint64_t kDeclarationSalt = 0x10000;
 constexpr uint64_t kPretransformedSalt = 0x5A5A;
 constexpr uint64_t kPointsSalt = 0x9017;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
-constexpr uint64_t kSunSetFogSalt = 0x53554E464F473031ull;
+constexpr uint64_t kSunSetFogSalt = 0x53554E464F473032ull;
 // Different source/preload key, independent of continuously changing weather values.
 constexpr uint64_t kSunSetSkySalt = 0x53554E534B344348ull;  // unchanged procedural fallback
 constexpr uint64_t kSunSetPanoramaSalt = 0x53554E534B34444Dull; // 4D1 night calibration v3, rain enabled
@@ -4106,10 +4107,12 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             float(s.viewport.w)*scale, float(s.viewport.h)*scale}};
         dc = Constants(&atmosphere, sizeof(atmosphere));
     } else if (weather_fog) {
-        const FogDrawConstants fog{c,sunset::MakeFogUniform(s.sunset_fog,c.fog[0],c.fog[1])};
+        const FogDrawConstants fog{c,sunset::MakeFogUniform(s.sunset_fog,c.fog[0],c.fog[1],s.sunset_world_light)};
         dc=Constants(&fog,sizeof(fog));
         if (dc.cpu && !weather_fog_logged_) {
             weather_fog_logged_=true;
+            LOGR("sunset: world lighting proxy connected rgb=%.3f/%.3f/%.3f",
+                 double(fog.fog.light[0]),double(fog.fog.light[1]),double(fog.fog.light[2]));
             const auto& p=fog.fog.params; const auto& r=fog.fog.reference;
             LOGR("sunset: weather fog ready; mode=vertex-proxy start=%.1f end=%.1f power=%.3f exponent=%.3f reference=%.1f..%.1f provisional=%d guest=%.1f..%.1f",
                  double(p[0]),double(p[1]),double(p[2]),double(p[3]),double(r[0]),double(r[1]),int(r[2]),double(c.fog[0]),double(c.fog[1]));

@@ -26,6 +26,9 @@ static void tick(WeatherEngine& e,int n){while(n--)e.Step(.25,true);}
 int main(){
     auto c=fixture(); WeatherEngine e(c,5,-1);
     assert(near(e.State().time,.5)); assert(near(e.State().At(WeatherField::FogEnd)[0],2));
+    for (size_t i=0;i<3;++i)
+        assert(near(e.State().clear_noon_light[i],5.4));
+    const auto noon_reference=e.State().clear_noon_light;
     e.Step(.25,false); assert(near(e.State().time,.5)); assert(e.State().phase==RainPhase::Dry);
     tick(e,2); assert(near(e.State().time,.5+.5/kDaySeconds));
     tick(e,3); assert(e.State().phase==RainPhase::Light); assert(e.State().wetness>0);
@@ -34,6 +37,8 @@ int main(){
     tick(e,4); assert(e.State().phase==RainPhase::Dry); assert(e.State().lightning_serial==1);
     assert(e.State().rain>0 && e.State().rain<1); assert(e.State().wetness>0 && e.State().wetness<=1);
     c.time.force_time=0; WeatherEngine midnight(c,5,-1); assert(near(midnight.State().At(WeatherField::FogEnd)[0],2)); assert(midnight.State().world_lights);
+    assert(midnight.State().clear_noon_light==noon_reference);
+    assert(e.State().clear_noon_light==noon_reference);
     c.time.force_time=.25f; WeatherEngine at(c,5,-1); assert(near(at.State().At(WeatherField::FogEnd)[0],1)); assert(!at.State().world_lights);
     c.time.real_time=true; at.Step(.25,true,.99); assert(near(at.State().time,.25));
     c.time.force_time=-1; WeatherEngine real(c,5,.99); assert(near(real.State().time,.99)); real.Step(.25,false,.02); assert(near(real.State().time,.99)); real.Step(.25,true,.02); assert(near(real.State().time,.02));
