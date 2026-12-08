@@ -18,5 +18,5 @@ bool ValidFog(const FogParams& params) noexcept;
 FogUniform MakeFogUniform(const FogParams& params, float guest_start, float guest_end,
                           const WorldLightTint& light = {1.f,1.f,1.f,0.f}) noexcept;
 float RemapFogAmount(float amount, const FogUniform& fog) noexcept;
-std::string FogPixelHlsl(std::string source);
+std::string FogPixelHlsl(std::string source, bool no_fog = false);
 } // namespace sunset

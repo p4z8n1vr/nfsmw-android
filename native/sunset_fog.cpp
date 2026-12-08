@@ -40,11 +40,12 @@ WorldLightTint BuildWorldLightTint(const WeatherState& w) noexcept {
 FogUniform MakeFogUniform(const FogParams& p,float start,float end,
                           const WorldLightTint& light) noexcept {
     FogUniform u{};
+    // Lighting remains usable even when fog parameters cannot be used.
+    for (size_t i=0; i<3; ++i)
+        u.light[i]=std::isfinite(light[i])?std::clamp(light[i],.08f,1.6f):1.f;
     if(!ValidFog(p))return u;
     const bool guest=Range(start,end);
     u.params=p;
-    for (size_t i=0; i<3; ++i)
-        u.light[i]=std::isfinite(light[i])?std::clamp(light[i],.08f,1.6f):1.f;
     u.reference={guest?start:kReferenceStart,guest?end:kReferenceEnd,guest?0.f:1.f,0.f};
     return u;
 }
@@ -61,8 +62,16 @@ float RemapFogAmount(float amount,const FogUniform& u) noexcept {
     const float result=std::pow(t,p[3]/kReferenceExponent)*(p[2]/kReferencePower);
     return std::min(Sat(result),gate);
 }
-std::string FogPixelHlsl(std::string s) {
+std::string FogPixelHlsl(std::string s, bool no_fog) {
     if(!ReplaceOne(s,"    float4 vattr[16];\n","    float4 vattr[16];\n    float4 sunset_fog;\n    float4 sunset_fog_reference;\n    float4 sunset_world_light;\n"))return {};
+    // The no-fog key is the ordinary SDK world key with final A cleared.
+    // Do not accidentally promote an unrelated shader with a similar layout.
+    if (no_fog) {
+        constexpr const char* old="outc.rgb = max(float4(0,0,0,0).rgb, 0) + lerp(max(r0.rgb, 0), max(pc[16].rgb, 0), max(float4(0,0,0,0).rgb, 0));\n";
+        constexpr const char* replacement="outc.rgb = max(r0.rgb,0)*sunset_world_light.rgb;\n";
+        if(!ReplaceOne(s,old,replacement))return {};
+        return s;
+    }
     // modulate shaded world RGB before fog composition; preserve final alpha
     // and intermediate combiners.
     constexpr const char* old="outc.rgb = max(float4(0,0,0,0).rgb, 0) + lerp(max(r0.rgb, 0), max(pc[16].rgb, 0), max(fogin.aaa, 0));\n";

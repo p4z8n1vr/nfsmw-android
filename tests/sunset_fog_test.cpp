@@ -1,4 +1,5 @@
 #include "sunset_fog.h"
+#include "gpu/shaders.h"
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -53,5 +54,22 @@ int main(){
     assert(shader.find("outc.a = max(r0.a, 0);")!=std::string::npos);
     assert(shader.find("alphatest(outc.a);")!=std::string::npos);
     assert(FogPixelHlsl(src+src).empty()&&FogPixelHlsl("invalid").empty());
-    std::cout<<"PASS: reference mapping, noon identity, night/rain, invalid values, isolated HLSL final combiner\n";
+    gpu::PixelKey key{};
+    key.programmable=1;
+    key.final_abcd=0x13010c00u;
+    key.final_efg=0x00001c00u;
+    const auto original_fog=gpu::PixelHlsl(key);
+    const auto generated_fog=FogPixelHlsl(original_fog);
+    assert(!generated_fog.empty());
+    assert(FogPixelHlsl(original_fog,true).empty());
+    key.final_abcd=0x00010c00u;
+    const auto original_nofog=gpu::PixelHlsl(key);
+    const auto generated_nofog=FogPixelHlsl(original_nofog,true);
+    assert(!generated_nofog.empty());
+    assert(generated_nofog.find("outc.rgb = max(r0.rgb,0)*sunset_world_light.rgb;")!=std::string::npos);
+    assert(generated_nofog.find("proxyDistance")==std::string::npos);
+    assert(generated_nofog.find("alphatest(outc.a);")!=std::string::npos);
+    assert(FogPixelHlsl(original_nofog).empty());
+    assert(MakeFogUniform({},0,0,night_light).light==night_light);
+    std::cout<<"PASS: world lighting, fog/no-fog SDK HLSL variants, alpha preservation, fallback\n";
 }

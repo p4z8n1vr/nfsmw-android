@@ -8,6 +8,8 @@ namespace sunset {
 // 9: solar radius, lunar radius (radians), solar/lunar visibility.
 // 10: cloud RGBA; 11: sunward horizon RGB, bounded cloud animation clock.
 using SkyParams = std::array<std::array<float,4>,12>;
+// Same world-space solar vector for sky and future directional materials.
+bool BuildSunDirection(double time, float azimuth, WeatherVector& out) noexcept;
 bool BuildSky(const WeatherState&, float azimuth, const std::array<float,16>& view,
               float horizontal_fov_degrees, SkyParams& out, bool disable_glare = true) noexcept;
 // Published only after the renderer records a real celestial sky draw.

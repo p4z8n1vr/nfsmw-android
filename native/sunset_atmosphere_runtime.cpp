@@ -26,6 +26,11 @@ void BeginAtmosphereFrame(bool enabled) noexcept {
         g_scoped=true;
         if(!g_announced || (weather.active && weather.active_seconds>=g_next_log)) {
             auto& a=g_atmosphere;
+            WeatherVector sun{};
+            if(BuildSunDirection(weather.time,cfg->time.sun_azimuth,sun)) {
+                LOGR("sunset: directional input sun=%.3f/%.3f/%.3f daylight=%.3f",
+                     double(sun[0]),double(sun[1]),double(sun[2]),double(sun[3]));
+            }
             LOGR("sunset: atmosphere time=%.5f sky=%.3f/%.3f/%.3f cloud=%.3f/%.3f/%.3f fog=%.3f/%.3f/%.3f sun=%d glare_off=%d draws=%llu/%llu/%llu/%llu",
                 weather.time,double(a.sky[0]),double(a.sky[1]),double(a.sky[2]),double(a.cloud[0]),double(a.cloud[1]),double(a.cloud[2]),
                 double(a.fog[0]),double(a.fog[1]),double(a.fog[2]),int(a.sun_visible),int(a.suppress_glare),

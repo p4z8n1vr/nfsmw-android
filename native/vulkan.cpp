@@ -943,7 +943,7 @@ constexpr uint64_t kDeclarationSalt = 0x10000;
 constexpr uint64_t kPretransformedSalt = 0x5A5A;
 constexpr uint64_t kPointsSalt = 0x9017;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
-constexpr uint64_t kSunSetFogSalt = 0x53554E464F473032ull;
+constexpr uint64_t kSunSetFogSalt = 0x53554E464F473033ull;
 // Different source/preload key, independent of continuously changing weather values.
 constexpr uint64_t kSunSetSkySalt = 0x53554E534B344348ull;  // unchanged procedural fallback
 constexpr uint64_t kSunSetPanoramaSalt = 0x53554E534B34444Dull; // 4D1 night calibration v3, rain enabled
@@ -1495,6 +1495,7 @@ private:
     bool last_weather_fog_ = false;
     bool weather_fog_disabled_ = false;
     bool weather_fog_logged_ = false;
+    bool weather_nofog_logged_ = false;
     bool sky_disabled_ = false;
     bool sky_logged_ = false;
     bool sky_panorama_attempted_ = false, sky_panorama_ready_ = false, sky_panorama_rain_ = false;
@@ -3494,7 +3495,7 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool 
                                  : sunset::SkyPixelHlsl(std::move(src));
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
     } else if (weather_fog) {
-        src = sunset::FogPixelHlsl(std::move(src));
+        src = sunset::FogPixelHlsl(std::move(src),pk.final_abcd==0x00010c00u);
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
     }
     sh.ps = Module(src, "main", vkshader::Stage::Pixel, sh.ph);
@@ -3981,12 +3982,15 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (sky) EnsureSkyPanoramas();
     // Only opaque, depth-tested world geometry on a main-sized color target.
     // Never change sky, screen-space effects, reflection textures or HUD draws.
+    const bool use_fog=game::Opt().fog;
+    // Keep the original guest fog-qualified world subset; never guess at
+    // native no-fog, prelit, car, or HUD material identities.
     bool weather_fog = !weather_fog_disabled_ && !tagged_sky && !sky &&
-        game::Opt().fog && s.rs[kRsFogEnable] && !s.rs[kRsFogTableMode] &&
-        pk.programmable && pk.final_abcd==0x13010c00u && !a.pretransformed &&
-        a.topology==Topology::Triangles && draw_rt_ && draw_ds_ &&
+        s.sunset_world_light[3]==1.f && s.rs[kRsFogEnable] && !s.rs[kRsFogTableMode] &&
+        pk.programmable && pk.final_abcd==(use_fog?0x13010c00u:0x00010c00u) &&
+        !a.pretransformed && a.topology==Topology::Triangles && draw_rt_ && draw_ds_ &&
         draw_rt_->gw==guest_w_ && draw_rt_->gh==guest_h_ && s.rs[kRsZEnable] &&
-        !SimpleState(s,kMBlendEnable) && sunset::ValidFog(s.sunset_fog);
+        !SimpleState(s,kMBlendEnable) && (!use_fog || sunset::ValidFog(s.sunset_fog));
     if (!tagged_sky && sunset::ValidFog(s.sunset_fog)) {
         static bool rejected_logged=false;
         if (!weather_fog && !rejected_logged) {
@@ -4006,7 +4010,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         sh.pkey = Hash(&pk, sizeof(pk)) ^ (sky ? salt : weather_fog ? kSunSetFogSalt : 0);
         EnsurePixelShader(pk, sh, sky, weather_fog);
         if (weather_fog && !sh.ps) {
-            LOGE("sunset: weather fog shader unavailable; using original fog amount");
+            LOGE("sunset: world lighting shader unavailable; using original world shader");
             weather_fog_disabled_=true;
             weather_fog=false;
             sh.pkey=Hash(&pk,sizeof(pk));
@@ -4047,7 +4051,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         pipe = EnsurePipeline(k, sh.vs, sh.ps);
     }
     if (weather_fog && !pipe) {
-        LOGE("sunset: weather fog pipeline unavailable; using original fog amount");
+        LOGE("sunset: world lighting pipeline unavailable; using original world shader");
         weather_fog_disabled_=true;
         weather_fog=false;
         sh.pkey=Hash(&pk,sizeof(pk));
@@ -4109,7 +4113,12 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     } else if (weather_fog) {
         const FogDrawConstants fog{c,sunset::MakeFogUniform(s.sunset_fog,c.fog[0],c.fog[1],s.sunset_world_light)};
         dc=Constants(&fog,sizeof(fog));
-        if (dc.cpu && !weather_fog_logged_) {
+        if (dc.cpu && !use_fog && !weather_nofog_logged_) {
+            weather_nofog_logged_=true;
+            LOGR("sunset: world lighting without fog connected rgb=%.3f/%.3f/%.3f",
+                 double(fog.fog.light[0]),double(fog.fog.light[1]),double(fog.fog.light[2]));
+        }
+        if (dc.cpu && use_fog && !weather_fog_logged_) {
             weather_fog_logged_=true;
             LOGR("sunset: world lighting proxy connected rgb=%.3f/%.3f/%.3f",
                  double(fog.fog.light[0]),double(fog.fog.light[1]),double(fog.fog.light[2]));
@@ -4193,8 +4202,41 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         vkCmdDraw(Cb(), a.draw_count, 1, 0, 0);
     }
     if (weather_fog) {
-        static bool recorded=false;
-        if (!recorded) { recorded=true; LOGR("sunset: weather fog world draw recorded"); }
+        static bool fog_recorded=false,nofog_recorded=false;
+        if (use_fog && !fog_recorded) {
+            fog_recorded=true;
+            LOGR("sunset: weather fog world draw recorded");
+        } else if (!use_fog && !nofog_recorded) {
+            nofog_recorded=true;
+            LOGR("sunset: world lighting without fog draw recorded");
+        }
+        // Bounded diagnostic: register layout and vertex program fingerprint
+        // from successfully recorded world draws. Do not assume v2 is a
+        // normal in programmable Xbox declarations.
+        if (sh.prog && s.vs) {
+            static std::array<uint64_t,12> keys{};
+            static size_t used=0;
+            if (used<keys.size() &&
+                std::find(keys.begin(),keys.begin()+used,sh.vkey)==keys.begin()+used) {
+                keys[used++]=sh.vkey;
+                std::string layout;
+                for (size_t r=0;r<16;++r) {
+                    if (!(a.regs & (1u<<r))) continue;
+                    const auto& e=a.elements[r];
+                    const auto& in=s.vs->inputs[r];
+                    layout += " v"+std::to_string(r)+
+                        ":type="+std::to_string(in.type)+
+                        ",stream="+std::to_string(in.stream)+
+                        ",offset="+std::to_string(in.offset)+
+                        ",fmt="+std::to_string(e.format)+
+                        ",stride="+std::to_string(a.buffers[e.buffer].stride);
+                }
+                LOGR("sunset: directional layout vs=%016llX key=%016llX regs=%04X tex=%08X final=%08X%s",
+                     static_cast<unsigned long long>(s.vs->hash),
+                     static_cast<unsigned long long>(sh.vkey),unsigned(a.regs),
+                     pk.tex_modes,pk.final_abcd,layout.c_str());
+            }
+        }
     }
     if (sky) {
         sunset::SetCelestialPipelineReady(true);

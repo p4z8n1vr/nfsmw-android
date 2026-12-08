@@ -15,6 +15,13 @@ int main(){
     assert(std::abs(p[4][3]-1)<1e-5f);assert(p[5][2]==-1 && p[6][1]==1);
     w.time=0;assert(BuildSky(w,0,view,90,p));assert(p[2][2]<-.999f && p[2][3]==0);
     w.time=.25;assert(BuildSky(w,90,view,90,p));assert(p[2][1]>.999f);
+    WeatherVector solar{};
+    assert(BuildSunDirection(w.time,90,solar)&&solar==p[2]);
+    assert(BuildSunDirection(.5,0,solar)&&solar[2]>.999f&&solar[3]==1.f);
+    assert(BuildSunDirection(0,0,solar)&&solar[2]<-.999f&&solar[3]==0.f);
+    assert(BuildSunDirection(.75,0,solar)&&solar[0]<-.999f);
+    assert(!BuildSunDirection(NAN,0,solar)&&solar==WeatherVector{});
+    assert(!BuildSunDirection(.5,NAN,solar));
     {SkyScope a(&p);assert(CurrentSky()==&p);{SkyScope b(nullptr);assert(!CurrentSky());}assert(CurrentSky()==&p);}assert(!CurrentSky());
     assert(!BuildSky(w,0,{},90,p));assert(p[0][3]==0);assert(!BuildSky(w,0,view,NAN,p));
     std::string src="cbuffer DC {\n    float4 vattr[16];\n};\nfloat4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\nfloat4 outc=0;\nif (t0.a == 0) discard;\nalphatest(outc.a);\nreturn outc;\n}\n";

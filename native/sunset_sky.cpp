@@ -98,6 +98,18 @@ void CaptureDeferredSky(const SkyParams& params,uint32_t target_data) noexcept {
 const SkyParams* DeferredSky(uint32_t target_data) noexcept {
     return g_textures_ready && g_player_target && target_data==g_player_target?&g_deferred_sky:nullptr;
 }
+bool BuildSunDirection(double time,float azimuth,WeatherVector& out) noexcept {
+    out={};
+    if(!std::isfinite(time)||time<0||time>=1||!std::isfinite(azimuth))return false;
+    constexpr float pi=std::numbers::pi_v<float>;
+    // Same provisional equatorial path used by the celestial renderer.
+    const float angle=2*pi*(float(time)-.25f);
+    const float az=std::remainder(azimuth,360.f)*pi/180.f;
+    out={std::cos(angle)*std::cos(az),std::cos(angle)*std::sin(az),std::sin(angle),0};
+    const float daylight=std::clamp((out[2]+.12f)/.32f,0.f,1.f);
+    out[3]=daylight*daylight*(3-2*daylight);
+    return true;
+}
 bool BuildSky(const WeatherState& w,float azimuth,const std::array<float,16>& m,float fov,SkyParams& out,bool disable_glare) noexcept {
     out={}; SkyParams p{};
     if(!std::isfinite(w.time)||w.time<0||w.time>=1||!std::isfinite(fov)||fov<8||fov>140||!std::isfinite(azimuth))return false;
@@ -111,11 +123,7 @@ bool BuildSky(const WeatherState& w,float azimuth,const std::array<float,16>& m,
     if(std::abs(Dot(p[4],p[5]))>.05f||std::abs(Dot(p[4],p[6]))>.05f||std::abs(Dot(p[5],p[6]))>.05f)return false;
     constexpr float pi=std::numbers::pi_v<float>;
     p[4][3]=std::tan(fov*pi/360.f);
-    // Provisional equatorial sun path (world up +Z). Azimuth is degrees, not a PC coordinate copy.
-    float angle=2*pi*(float(w.time)-.25f), az=std::remainder(azimuth,360.f)*pi/180.f;
-    p[2]={std::cos(angle)*std::cos(az),std::cos(angle)*std::sin(az),std::sin(angle),0};
-    float daylight=std::clamp((p[2][2]+.12f)/.32f,0.f,1.f);
-    p[2][3]=daylight*daylight*(3-2*daylight);
+    if(!BuildSunDirection(w.time,azimuth,p[2]))return false;
     for(size_t i=0;i<3;++i){
         p[0][i]=Safe(w.At(WeatherField::SkyBeta)[i],.001f,4.f,.6f);
         p[3][i]=Safe(w.At(WeatherField::FogColor)[i],0.f,1.f,.1f);

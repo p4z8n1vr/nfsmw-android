@@ -1428,7 +1428,8 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
 
 // drawing
 
-// Apply only to fog-enabled draws captured inside the existing world render hook.
+// Capture known world combiner draws inside the SunSet world render hook.
+// The game's fog option controls fog only, not SunSet world lighting.
 // The threaded backend copies the state in Draw/SendState before returning.
 // Do not change guest registers or the persistent D3D state, and do not replace oFog.
 static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
@@ -1481,7 +1482,7 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
         }
     };
     const auto* atmosphere = sunset::CurrentAtmosphere();
-    if (!atmosphere || !game::Opt().fog || !g_state.rs[gpu::kRsFogEnable]) {
+    if (!atmosphere || !g_state.rs[gpu::kRsFogEnable]) {
         submit();
         return;
     }
@@ -1509,11 +1510,14 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
         if (!g_state.rs[gpu::kRsFogTableMode]) {
             g_state.sunset_fog=atmosphere->distance_fog;
             g_state.sunset_world_light=atmosphere->world_light;
+            g_state.sunset_world_light[3]=1.f; // scoped SunSet world draw
         }
     }
-    color = sunset::FogRgb(color, *atmosphere);
-    if (combiner) final_c0 = sunset::FogRgb(final_c0, *atmosphere);
-    sunset::NoteFogDraw(combiner);
+    if (game::Opt().fog) {
+        color = sunset::FogRgb(color, *atmosphere);
+        if (combiner) final_c0 = sunset::FogRgb(final_c0, *atmosphere);
+        sunset::NoteFogDraw(combiner);
+    }
     submit();
 }
 
