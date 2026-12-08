@@ -196,6 +196,8 @@ struct State {
     std::array<float,4> sunset_fog{};
     // host-only, captured with queued world draws.
     std::array<float,4> sunset_world_light{1.f,1.f,1.f,0.f};
+    // Host-only directional inputs, captured by the existing State delta queue.
+    std::array<std::array<float,4>,9> sunset_directional{};
 };
 
 }  // namespace gpu

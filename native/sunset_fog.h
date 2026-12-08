@@ -19,4 +19,16 @@ FogUniform MakeFogUniform(const FogParams& params, float guest_start, float gues
                           const WorldLightTint& light = {1.f,1.f,1.f,0.f}) noexcept;
 float RemapFogAmount(float amount, const FogUniform& fog) noexcept;
 std::string FogPixelHlsl(std::string source, bool no_fog = false);
+
+// Current ambient/diffuse and clear-noon ambient/diffuse, respectively.
+// [0].w marks valid energy; all other w lanes are reserved.
+using DirectionalEnergy = std::array<WeatherVector,4>;
+// sun, camera right/down/forward, pixel viewport, then four energy vectors.
+using DirectionalParams = std::array<WeatherVector,9>;
+DirectionalEnergy BuildDirectionalEnergy(const WeatherState& weather) noexcept;
+WorldLightTint DirectionalTint(const DirectionalEnergy& energy,
+    const WeatherVector& normal, const WeatherVector& sun,
+    const WorldLightTint& fallback) noexcept;
+bool IsDirectionalWorldKey(uint64_t key) noexcept;
+std::string DirectionalPixelHlsl(std::string source);
 } // namespace sunset

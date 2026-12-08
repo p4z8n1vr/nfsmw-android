@@ -82,6 +82,13 @@ static_assert(sizeof(sunset::FogUniform)==48);
 static_assert(offsetof(sunset::FogUniform,light)==32);
 static_assert(offsetof(FogDrawConstants,fog)==sizeof(DrawConstants));
 static_assert(sizeof(FogDrawConstants)<=kUboRange);
+struct DirectionalDrawConstants {
+    FogDrawConstants base;
+    sunset::DirectionalParams directional;
+};
+static_assert(sizeof(sunset::DirectionalParams)==144);
+static_assert(offsetof(DirectionalDrawConstants,directional)==sizeof(FogDrawConstants));
+static_assert(sizeof(DirectionalDrawConstants)<=kUboRange);
 
 // perf diagnostic: nanoseconds since t, for g_perf
 uint64_t SinceNs(std::chrono::steady_clock::time_point t) {
@@ -944,6 +951,7 @@ constexpr uint64_t kPretransformedSalt = 0x5A5A;
 constexpr uint64_t kPointsSalt = 0x9017;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
 constexpr uint64_t kSunSetFogSalt = 0x53554E464F473033ull;
+constexpr uint64_t kSunSetDirectionalSalt = 0x53554E4449523031ull;
 // Different source/preload key, independent of continuously changing weather values.
 constexpr uint64_t kSunSetSkySalt = 0x53554E534B344348ull;  // unchanged procedural fallback
 constexpr uint64_t kSunSetPanoramaSalt = 0x53554E534B34444Dull; // 4D1 night calibration v3, rain enabled
@@ -1360,7 +1368,8 @@ private:
 
     // draws
     void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh);
-    void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky = false, bool weather_fog = false);
+    void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky = false,
+                           bool weather_fog = false, bool directional = false);
     bool BindStageTextures(const State& s, DrawTextures& stages);
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
@@ -1493,6 +1502,8 @@ private:
     PixelKey last_pk_{};
     bool last_sky_ = false;
     bool last_weather_fog_ = false;
+    bool last_directional_ = false;
+    bool directional_disabled_ = false;
     bool weather_fog_disabled_ = false;
     bool weather_fog_logged_ = false;
     bool weather_nofog_logged_ = false;
@@ -3478,7 +3489,8 @@ void VulkanBackend::EnsureSkyPanoramas() {
     }
 }
 
-void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky, bool weather_fog) {
+void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
+                                      bool sky, bool weather_fog, bool directional) {
     if (auto it = shader_src_.find(sh.pkey ^ kPixelKeySalt); it != shader_src_.end()) {
         sh.ph = it->second;
         sh.ps = modules_[sh.ph];
@@ -3496,6 +3508,7 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool 
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
     } else if (weather_fog) {
         src = sunset::FogPixelHlsl(std::move(src),pk.final_abcd==0x00010c00u);
+        if (directional && !src.empty()) src=sunset::DirectionalPixelHlsl(std::move(src));
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
     }
     sh.ps = Module(src, "main", vkshader::Stage::Pixel, sh.ph);
@@ -4001,14 +4014,29 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                  int(draw_ds_ && s.rs[kRsZEnable]),SimpleState(s,kMBlendEnable),pk.final_abcd);
         }
     }
-    if (last_ps_ && last_sky_ == sky && last_weather_fog_==weather_fog && !std::memcmp(&pk, &last_pk_, sizeof(pk))) {
+    // Only the observed world programs, on the captured player target.
+    // Unknown layouts and frames before a valid camera keep M5B1A.
+    bool directional=weather_fog && !directional_disabled_ && sh.prog &&
+        !sub_h && s.viewport.w && s.viewport.h &&
+        s.sunset_directional[5][3]==1.f &&
+        sunset::IsDirectionalWorldKey(sh.vkey);
+    if (last_ps_ && last_sky_ == sky && last_weather_fog_==weather_fog &&
+        last_directional_==directional && !std::memcmp(&pk, &last_pk_, sizeof(pk))) {
         sh.pkey = last_pkey_;
         sh.ph = last_ph_;
         sh.ps = last_ps_;
     } else {
         const uint64_t salt = sky_panorama_ready_ ? (sky_panorama_rain_ ? kSunSetPanoramaSalt : kSunSetDryPanoramaSalt) : kSunSetSkySalt;
-        sh.pkey = Hash(&pk, sizeof(pk)) ^ (sky ? salt : weather_fog ? kSunSetFogSalt : 0);
-        EnsurePixelShader(pk, sh, sky, weather_fog);
+        sh.pkey = Hash(&pk, sizeof(pk)) ^ (sky ? salt :
+            directional ? kSunSetDirectionalSalt : weather_fog ? kSunSetFogSalt : 0);
+        EnsurePixelShader(pk, sh, sky, weather_fog,directional);
+        if (directional && !sh.ps) {
+            LOGE("sunset: directional shader unavailable; using world lighting proxy");
+            directional_disabled_=true;
+            directional=false;
+            sh.pkey=Hash(&pk,sizeof(pk))^kSunSetFogSalt;
+            EnsurePixelShader(pk,sh,false,true);
+        }
         if (weather_fog && !sh.ps) {
             LOGE("sunset: world lighting shader unavailable; using original world shader");
             weather_fog_disabled_=true;
@@ -4027,6 +4055,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         last_pk_ = pk;
         last_sky_ = sky;
         last_weather_fog_=weather_fog;
+        last_directional_=directional;
         last_pkey_ = sh.pkey, last_ph_ = sh.ph, last_ps_ = sh.ps;
     }
     if (!sh.vs || !sh.ps) return;
@@ -4050,6 +4079,19 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         BuildPipelineKey(s, a, sh, k);
         pipe = EnsurePipeline(k, sh.vs, sh.ps);
     }
+    if (directional && !pipe) {
+        LOGE("sunset: directional pipeline unavailable; using world lighting proxy");
+        directional_disabled_=true;
+        directional=false;
+        sh.pkey=Hash(&pk,sizeof(pk))^kSunSetFogSalt;
+        EnsurePixelShader(pk,sh,false,true);
+        last_directional_=false;
+        last_pkey_=sh.pkey; last_ph_=sh.ph; last_ps_=sh.ps;
+        if(sh.ps){
+            BuildPipelineKey(s,a,sh,k);
+            pipe=EnsurePipeline(k,sh.vs,sh.ps);
+        }
+    }
     if (weather_fog && !pipe) {
         LOGE("sunset: world lighting pipeline unavailable; using original world shader");
         weather_fog_disabled_=true;
@@ -4057,6 +4099,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         sh.pkey=Hash(&pk,sizeof(pk));
         EnsurePixelShader(pk,sh);
         last_weather_fog_=false;
+        last_directional_=false;
         last_sky_=false;
         last_pkey_=sh.pkey; last_ph_=sh.ph; last_ps_=sh.ps;
         if (!sh.ps) return;
@@ -4112,7 +4155,15 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         dc = Constants(&atmosphere, sizeof(atmosphere));
     } else if (weather_fog) {
         const FogDrawConstants fog{c,sunset::MakeFogUniform(s.sunset_fog,c.fog[0],c.fog[1],s.sunset_world_light)};
-        dc=Constants(&fog,sizeof(fog));
+        if (directional) {
+            DirectionalDrawConstants d{fog,s.sunset_directional};
+            const float scale=float(draw_rt_->w)/size.w;
+            d.directional[4]={float(s.viewport.x)*scale,float(s.viewport.y)*scale,
+                              float(s.viewport.w)*scale,float(s.viewport.h)*scale};
+            dc=Constants(&d,sizeof(d));
+        } else {
+            dc=Constants(&fog,sizeof(fog));
+        }
         if (dc.cpu && !use_fog && !weather_nofog_logged_) {
             weather_nofog_logged_=true;
             LOGR("sunset: world lighting without fog connected rgb=%.3f/%.3f/%.3f",
@@ -4202,6 +4253,27 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         vkCmdDraw(Cb(), a.draw_count, 1, 0, 0);
     }
     if (weather_fog) {
+        // Report actual directional draw submission separately in each mode.
+        if(directional){
+            static bool directional_fog=false,directional_clear=false;
+            bool& announced=use_fog?directional_fog:directional_clear;
+            if(!announced){
+                announced=true;
+                const auto& d=s.sunset_directional;
+                LOGR("sunset: directional world draw recorded mode=%s key=%016llX sun=%.3f/%.3f/%.3f tanHFov=%.3f ambient=%.3f/%.3f/%.3f diffuse=%.3f/%.3f/%.3f",
+                    use_fog?"fog":"no-fog",static_cast<unsigned long long>(sh.vkey),
+                    double(d[0][0]),double(d[0][1]),double(d[0][2]),double(d[1][3]),
+                    double(d[5][0]),double(d[5][1]),double(d[5][2]),
+                    double(d[6][0]),double(d[6][1]),double(d[6][2]));
+            }
+        } else if (sh.prog && sunset::IsDirectionalWorldKey(sh.vkey)) {
+            static bool missing_camera_logged=false;
+            if(!missing_camera_logged){
+                missing_camera_logged=true;
+                LOGR("sunset: directional world fallback camera_energy=%d disabled=%d sub=%u",
+                     int(s.sunset_directional[5][3]==1.f),int(directional_disabled_),sub_h);
+            }
+        }
         static bool fog_recorded=false,nofog_recorded=false;
         if (use_fog && !fog_recorded) {
             fog_recorded=true;

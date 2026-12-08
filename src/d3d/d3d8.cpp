@@ -1494,9 +1494,14 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
         uint32_t& color; uint32_t& c0; uint32_t old_color, old_c0;
         sunset::FogParams& fog; sunset::FogParams old_fog;
         sunset::WorldLightTint& light; sunset::WorldLightTint old_light;
-        ~RestoreFog() { color = old_color; c0 = old_c0; fog = old_fog; light = old_light; }
+        sunset::DirectionalParams& directional; sunset::DirectionalParams old_directional;
+        ~RestoreFog() {
+            color=old_color; c0=old_c0; fog=old_fog; light=old_light;
+            directional=old_directional;
+        }
     } restore{color, final_c0, color, final_c0, g_state.sunset_fog, g_state.sunset_fog,
-              g_state.sunset_world_light, g_state.sunset_world_light};
+              g_state.sunset_world_light, g_state.sunset_world_light,
+              g_state.sunset_directional,g_state.sunset_directional};
     // D3DFOG_NONE is the guest's vertex fog factor. Other fog modes keep
     // their original calculation: their alpha conventions are not verified.
     if (combiner) {
@@ -1511,6 +1516,18 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
             g_state.sunset_fog=atmosphere->distance_fog;
             g_state.sunset_world_light=atmosphere->world_light;
             g_state.sunset_world_light[3]=1.f; // scoped SunSet world draw
+            g_state.sunset_directional={};
+            if (atmosphere->directional_energy[0][3]==1.f && g_state.rt.data) {
+                const auto* camera=sunset::DeferredSky(mem::VirtualFromPhysical(g_state.rt.data));
+                if(camera){
+                    auto& d=g_state.sunset_directional;
+                    d[0]=(*camera)[2];
+                    d[1]=(*camera)[4];
+                    d[2]=(*camera)[5];
+                    d[3]=(*camera)[6];
+                    for(size_t i=0;i<4;++i)d[5+i]=atmosphere->directional_energy[i];
+                }
+            }
         }
     }
     if (game::Opt().fog) {

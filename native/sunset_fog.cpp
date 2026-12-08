@@ -37,6 +37,57 @@ WorldLightTint BuildWorldLightTint(const WeatherState& w) noexcept {
         result[i]=std::clamp(energy[i]/reference[i],.08f,1.6f);
     return result;
 }
+DirectionalEnergy BuildDirectionalEnergy(const WeatherState& w) noexcept {
+    DirectionalEnergy e{};
+    const auto total=WorldLightEnergy(w);
+    const auto diffuse=WorldDiffuseEnergy(w);
+    for(size_t i=0;i<3;++i){
+        const float ambient=total[i]-.35f*diffuse[i];
+        const float ref=w.clear_noon_light[i]-.35f*w.clear_noon_diffuse[i];
+        if(!std::isfinite(ambient)||!std::isfinite(ref)||
+           !std::isfinite(diffuse[i])||!std::isfinite(w.clear_noon_diffuse[i])||
+           diffuse[i]<0.f||w.clear_noon_diffuse[i]<0.f||
+           ambient<-.0001f||ref<=.0001f)return {};
+        e[0][i]=std::max(ambient,0.f);
+        e[1][i]=diffuse[i];
+        e[2][i]=ref;
+        e[3][i]=w.clear_noon_diffuse[i];
+    }
+    e[0][3]=1.f;
+    return e;
+}
+WorldLightTint DirectionalTint(const DirectionalEnergy& e,
+    const WeatherVector& n,const WeatherVector& sun,
+    const WorldLightTint& fallback) noexcept {
+    if(e[0][3]!=1.f)return fallback;
+    float len2=0.f, dot=0.f;
+    for(size_t i=0;i<3;++i){len2+=n[i]*n[i];dot+=n[i]*sun[i];}
+    if(!std::isfinite(len2)||len2<1e-8f||!std::isfinite(dot))return fallback;
+    const float inv=1.f/std::sqrt(len2);
+    const float lambert=sun[2]>0.f?Sat(dot*inv):0.f;
+    const float noon=Sat(n[2]*inv);
+    WorldLightTint out=fallback;
+    for(size_t i=0;i<3;++i){
+        const float reference=e[2][i]+e[3][i]*noon;
+        const float value=e[0][i]+e[1][i]*lambert;
+        if(!std::isfinite(reference)||reference<=.0001f||
+           !std::isfinite(value))return fallback;
+        out[i]=std::clamp(value/reference,.08f,1.6f);
+    }
+    return out;
+}
+bool IsDirectionalWorldKey(uint64_t key) noexcept {
+    // Observed opaque world combiner layouts from the M5B1A device logs.
+    // The 32-byte reflection-like layout is deliberately not included.
+    switch(key){
+        case 0xBDB879C96EFED928ull:
+        case 0x0F3C0919FD98CCE9ull:
+        case 0x3BA1C8E7E6A52FAEull:
+        case 0x6257DE7E28B2B3E1ull:
+        case 0x537640AEF0E0189Aull: return true;
+        default: return false;
+    }
+}
 FogUniform MakeFogUniform(const FogParams& p,float start,float end,
                           const WorldLightTint& light) noexcept {
     FogUniform u{};
@@ -83,6 +134,45 @@ std::string FogPixelHlsl(std::string s, bool no_fog) {
     outc.rgb = lerp(litWorld,max(pc[16].rgb,0),amount);
 )HLSL";
     if(!ReplaceOne(s,old,replacement))return {};
+    return s;
+}
+std::string DirectionalPixelHlsl(std::string s) {
+    if(!ReplaceOne(s,"    float4 sunset_world_light;\n",
+        "    float4 sunset_world_light;\n    float4 sunset_directional[9];\n"))return {};
+    const std::string entry="float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
+    const std::string helper=R"HLSL(
+float3 sunset_directional_tint(float4 pixel) {
+    float3 fallback=sunset_world_light.rgb;
+    float4 rect=sunset_directional[4];
+    if(rect.z<=0 || rect.w<=0 || sunset_directional[5].w!=1) return fallback;
+    // The SDK's vertex epilogue supplies perspective clip W. Vulkan fragment
+    // position W is its reciprocal. Rebuild camera-relative world position
+    // using the same player camera basis and horizontal FOV as the sky.
+    float2 ndc=(pixel.xy-rect.xy)/rect.zw*2.0-1.0;
+    float3 ray=sunset_directional[3].xyz
+        +sunset_directional[1].xyz*ndc.x*sunset_directional[1].w
+        +sunset_directional[2].xyz*ndc.y*sunset_directional[1].w*rect.w/rect.z;
+    float3 worldPos=ray/max(pixel.w,1e-8);
+    float3 dx=ddx(worldPos), dy=ddy(worldPos);
+    float3 n=cross(dx,dy);
+    float len2=dot(n,n);
+    if(!(pixel.w>1e-8) || !(len2>1e-14) || !(len2<1e20))return fallback;
+    n*=rsqrt(len2);
+    // Geometric orientation only: face the visible side of the surface.
+    if(dot(n,worldPos)>0)n=-n;
+    float3 sun=sunset_directional[0].xyz;
+    float lambert=sun.z>0?saturate(dot(n,sun)):0;
+    float noon=saturate(n.z);
+    float3 reference=sunset_directional[7].rgb+sunset_directional[8].rgb*noon;
+    float3 value=sunset_directional[5].rgb+sunset_directional[6].rgb*lambert;
+    if(any(reference<=0.0001))return fallback;
+    return clamp(value/reference,0.08,1.6);
+}
+)HLSL";
+    if(!ReplaceOne(s,entry,helper+entry+
+        "    float3 ssWorldTint=sunset_directional_tint(i.pos);\n"))return {};
+    if(!ReplaceOne(s,"max(r0.rgb,0)*sunset_world_light.rgb",
+        "max(r0.rgb,0)*ssWorldTint"))return {};
     return s;
 }
 } // namespace sunset

@@ -55,6 +55,7 @@ struct WeatherState {
     uint64_t lightning_serial = 0; // event counter, not a rendered flash
     WeatherSample values{};
     WeatherVector clear_noon_light{};
+    WeatherVector clear_noon_diffuse{};
     const WeatherVector& At(WeatherField field) const noexcept {
         return values[static_cast<size_t>(field)];
     }
@@ -75,6 +76,19 @@ inline WeatherVector WorldLightEnergy(const WeatherState& w) noexcept {
             return {-1.f,-1.f,-1.f,0.f};
         result[i] = std::min(ambient[i],4.f)*std::min(ai,8.f) +
             .35f*std::min(diffuse[i],4.f)*std::min(di,8.f);
+    }
+    return result;
+}
+
+// Keep the same input bounds as the original compatibility energy calculation.
+inline WeatherVector WorldDiffuseEnergy(const WeatherState& w) noexcept {
+    const float intensity=w.At(WeatherField::DiffuseIntensity)[0];
+    const auto& color=w.At(WeatherField::DiffuseColor);
+    WeatherVector result{};
+    if(!std::isfinite(intensity)||intensity<0.f)return {-1.f,-1.f,-1.f,0.f};
+    for(size_t i=0;i<3;++i){
+        if(!std::isfinite(color[i])||color[i]<0.f)return {-1.f,-1.f,-1.f,0.f};
+        result[i]=std::min(color[i],4.f)*std::min(intensity,8.f);
     }
     return result;
 }

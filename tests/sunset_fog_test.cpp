@@ -71,5 +71,47 @@ int main(){
     assert(generated_nofog.find("alphatest(outc.a);")!=std::string::npos);
     assert(FogPixelHlsl(original_nofog).empty());
     assert(MakeFogUniform({},0,0,night_light).light==night_light);
+    const auto dfog=DirectionalPixelHlsl(generated_fog);
+    const auto dclear=DirectionalPixelHlsl(generated_nofog);
+    for(const auto* source:{&dfog,&dclear}){
+        assert(!source->empty());
+        assert(source->find("float4 sunset_directional[9];")!=std::string::npos);
+        assert(source->find("ddx(worldPos)")!=std::string::npos);
+        assert(source->find("ssWorldTint")<source->find("alphatest(outc.a);"));
+        assert(source->find("max(r0.rgb,0)*ssWorldTint")!=std::string::npos);
+        assert(source->find("alphatest(outc.a);")!=std::string::npos);
+    }
+    assert(DirectionalPixelHlsl(original_fog).empty());
+    assert(DirectionalPixelHlsl(dfog).empty());
+    assert(IsDirectionalWorldKey(0xBDB879C96EFED928ull));
+    assert(!IsDirectionalWorldKey(0xF6C536D80BC9BD6Cull));
+    assert(!IsDirectionalWorldKey(0));
+    WeatherState dw{};
+    dw.values[size_t(WeatherField::AmbientColor)]={.5f,.5f,.5f,0};
+    dw.values[size_t(WeatherField::DiffuseColor)]={1.f,1.f,1.f,0};
+    dw.values[size_t(WeatherField::AmbientIntensity)][0]=1.f;
+    dw.values[size_t(WeatherField::DiffuseIntensity)][0]=1.f;
+    dw.clear_noon_light=WorldLightEnergy(dw);
+    dw.clear_noon_diffuse=WorldDiffuseEnergy(dw);
+    auto de=BuildDirectionalEnergy(dw);
+    const WorldLightTint neutral{1.f,1.f,1.f,0.f};
+    const WeatherVector up{0,0,1,0}, east{1,0,0,0}, west{-1,0,0,0};
+    assert(de[0][3]==1.f);
+    for(const auto& n:{up,east,west}){
+        auto tint=DirectionalTint(de,n,up,neutral);
+        for(size_t i=0;i<3;++i)assert(std::abs(tint[i]-1.f)<1e-5f);
+    }
+    const WeatherVector lowSun{.8660254f,0,.5f,0};
+    const auto litEast=DirectionalTint(de,east,lowSun,neutral);
+    const auto litWest=DirectionalTint(de,west,lowSun,neutral);
+    assert(litEast[0]>litWest[0]);
+    assert(DirectionalTint(de,{},lowSun,neutral)==neutral);
+    assert(DirectionalTint({},east,lowSun,neutral)==neutral);
+    dw.values[size_t(WeatherField::DiffuseIntensity)][0]=0.f;
+    de=BuildDirectionalEnergy(dw);
+    assert(DirectionalTint(de,east,lowSun,neutral)==
+           DirectionalTint(de,west,lowSun,neutral));
+    dw.clear_noon_light={};
+    assert(BuildDirectionalEnergy(dw)[0][3]==0.f);
     std::cout<<"PASS: world lighting, fog/no-fog SDK HLSL variants, alpha preservation, fallback\n";
 }

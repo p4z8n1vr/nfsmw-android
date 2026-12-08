@@ -9,6 +9,7 @@ struct Atmosphere {
     std::array<float,3> sky{}, cloud{}, fog{};
     FogParams distance_fog{};
     WorldLightTint world_light{1.f,1.f,1.f,0.f};
+    DirectionalEnergy directional_energy{};
     bool sun_visible = false, suppress_glare = false;
 };
 // Compatibility mapping for the Xbox sky textures, not the original PC atmospheric shader.
