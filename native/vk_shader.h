@@ -12,7 +12,10 @@ namespace vkshader {
 constexpr uint32_t kBindingConstants = 0;  // b0
 constexpr uint32_t kBindingTextures = 2;   // t0
 constexpr uint32_t kBindingSamplers = 6;   // s0
-constexpr uint32_t kBindings = 10;
+// Auxiliary world specular at t8 (texture register shift 2 => binding 10).
+// Existing guest texture/sampler binding numbers are unchanged.
+constexpr uint32_t kBindingWorldSpecular = 10;
+constexpr uint32_t kBindings = 11;
 
 enum class Stage { Vertex, Pixel };
 

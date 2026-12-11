@@ -95,6 +95,23 @@ inline WeatherVector WorldDiffuseEnergy(const WeatherState& w) noexcept {
     return result;
 }
 
+// World specular uses world intensity (not CarSpecularIntensity).
+// w is the exponent; zero means invalid. Zero RGB is valid.
+inline WeatherVector WorldSpecularEnergy(const WeatherState& w) noexcept {
+    const float intensity=w.At(WeatherField::SpecularIntensity)[0];
+    const float power=w.At(WeatherField::SpecularPower)[0];
+    const auto& color=w.At(WeatherField::SpecularColor);
+    if(!std::isfinite(intensity)||intensity<0.f||
+       !std::isfinite(power)||power<=0.f)return {};
+    WeatherVector result{};
+    for(size_t i=0;i<3;++i){
+        if(!std::isfinite(color[i])||color[i]<0.f)return {};
+        result[i]=std::min(color[i],4.f)*std::min(intensity,8.f);
+    }
+    result[3]=std::clamp(power,1.f,1024.f);
+    return result;
+}
+
 // Car-specific intensity replaces the world intensity in this compatibility
 // mapping. Keep the original weather colors; never apply both intensities.
 inline CarLightSample CarLightEnergy(const WeatherState& w) noexcept {

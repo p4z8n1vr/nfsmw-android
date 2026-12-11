@@ -42,6 +42,7 @@ struct Config {
     std::vector<WeatherKey> weather_keys;
     size_t light_count = 0;
     bool material_trace = false; // opt-in diagnostic marker; no shading changes
+    unsigned world_map_probe = 5; // 0 off, 1..4 diagnostics, 5 shading, 6 flipped normal Y
 };
 
 // Validates the original v1.15.2 schema and prepares typed weather keyframes.

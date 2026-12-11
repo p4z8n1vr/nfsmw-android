@@ -10,6 +10,7 @@ struct Atmosphere {
     FogParams distance_fog{};
     WorldLightTint world_light{1.f,1.f,1.f,0.f};
     DirectionalEnergy directional_energy{};
+    WeatherVector world_specular{};
     CarLightSample car_energy{};
     WorldLightTint car_light{1.f,1.f,1.f,0.f};
     WeatherVector car_specular_scale{1.f,1.f,1.f,0.f};

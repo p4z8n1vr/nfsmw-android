@@ -97,6 +97,29 @@ LoadResult Load(const std::filesystem::path& texture_root) {
         // Diagnostics never affect whether a valid SunSet installation loads.
         ec.clear();
         candidate->material_trace=std::filesystem::is_regular_file(root/"material-trace",ec);
+        constexpr const char* probe_markers[]={
+            "material-normal-probe","material-specular-probe",
+            "material-normal-alpha-probe","material-specular-alpha-probe",
+            "material-shading","material-shading-flip-y"};
+        unsigned probe_count=0;
+        for(unsigned i=0;i<6;++i){
+            ec.clear();
+            if(std::filesystem::is_regular_file(root/probe_markers[i],ec)){
+                ++probe_count;
+                candidate->world_map_probe=i+1;
+            }
+        }
+        ec.clear();
+        if(std::filesystem::is_regular_file(root/"material-shading-off",ec)){
+            candidate->world_map_probe=0;
+            LOGR("sunset: world material shading disabled by marker");
+        } else if(probe_count>1){
+            candidate->world_map_probe=0;
+            LOGR("sunset: world map probe disabled; multiple markers");
+        } else if(probe_count){
+            LOGR("sunset: world map probe requested mode=%s",
+                 probe_markers[candidate->world_map_probe-1]);
+        }
         if(candidate->material_trace){
             try {
                 unsigned ready=0;

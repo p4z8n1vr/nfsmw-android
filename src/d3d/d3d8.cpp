@@ -1512,13 +1512,15 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
         sunset::FogParams& fog; sunset::FogParams old_fog;
         sunset::WorldLightTint& light; sunset::WorldLightTint old_light;
         sunset::DirectionalParams& directional; sunset::DirectionalParams old_directional;
+        sunset::WeatherVector& specular; sunset::WeatherVector old_specular;
         ~RestoreFog() {
             color=old_color; c0=old_c0; fog=old_fog; light=old_light;
-            directional=old_directional;
+            directional=old_directional; specular=old_specular;
         }
     } restore{color, final_c0, color, final_c0, g_state.sunset_fog, g_state.sunset_fog,
               g_state.sunset_world_light, g_state.sunset_world_light,
-              g_state.sunset_directional,g_state.sunset_directional};
+              g_state.sunset_directional,g_state.sunset_directional,
+              g_state.sunset_world_specular,g_state.sunset_world_specular};
     // D3DFOG_NONE is the guest's vertex fog factor. Other fog modes keep
     // their original calculation: their alpha conventions are not verified.
     if (combiner) {
@@ -1534,6 +1536,7 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
             g_state.sunset_world_light=atmosphere->world_light;
             g_state.sunset_world_light[3]=1.f; // scoped SunSet world draw
             g_state.sunset_directional={};
+            g_state.sunset_world_specular=atmosphere->world_specular;
             if (atmosphere->directional_energy[0][3]==1.f && g_state.rt.data) {
                 const auto* camera=sunset::DeferredSky(mem::VirtualFromPhysical(g_state.rt.data));
                 if(camera){

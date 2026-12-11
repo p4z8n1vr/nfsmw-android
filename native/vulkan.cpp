@@ -48,6 +48,7 @@
 #include "vk_shader.h"
 #include "sunset_sky.h"
 #include "sunset_fog.h"
+#include "sunset_world_maps.h"
 #include <cstddef>
 
 
@@ -96,6 +97,12 @@ struct DirectionalDrawConstants {
 static_assert(sizeof(sunset::DirectionalParams)==144);
 static_assert(offsetof(DirectionalDrawConstants,directional)==sizeof(FogDrawConstants));
 static_assert(sizeof(DirectionalDrawConstants)<=kUboRange);
+struct WorldMaterialDrawConstants {
+    DirectionalDrawConstants base;
+    sunset::WeatherVector specular;
+};
+static_assert(offsetof(WorldMaterialDrawConstants,specular)==sizeof(DirectionalDrawConstants));
+static_assert(sizeof(WorldMaterialDrawConstants)<=kUboRange);
 
 // perf diagnostic: nanoseconds since t, for g_perf
 uint64_t SinceNs(std::chrono::steady_clock::time_point t) {
@@ -784,6 +791,7 @@ struct DrawTextures {
     bool small = false;  // a stage reads a target smaller than the frame
     // Diagnostic metadata only. Never consulted for texture selection.
     bool material_trace=false;
+    unsigned world_map_probe=0;
     uint32_t material_data[4]={}, material_w[4]={}, material_h[4]={};
     uint32_t material_format[4]={}, material_replacement[4]={};
     bool material_dummy[4]={};
@@ -1351,7 +1359,8 @@ private:
     void DropFramebuffers(VkImageView v);
     void SetViewport(float x, float y, float w, float h);
     void SetScissor(int32_t x0, int32_t y0, int32_t x1, int32_t y1);
-    VkDescriptorSet Set(const VkImageView views[4], const VkSampler samplers[4]);
+    VkDescriptorSet Set(const VkImageView views[4], const VkSampler samplers[4],
+                        VkImageView world_specular=VK_NULL_HANDLE);
     void BindSet(VkDescriptorSet set, VkDeviceSize vc, VkDeviceSize dc);
 
     // shaders and pipelines
@@ -1383,7 +1392,8 @@ private:
     void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh);
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky = false,
                            bool weather_fog = false, bool directional = false,
-                           bool car_material = false);
+                           bool car_material = false, unsigned world_map_probe = 0);
+    VkImageView BindWorldMapProbe(uint32_t hash);
     bool BindStageTextures(const State& s, DrawTextures& stages);
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
@@ -1519,6 +1529,7 @@ private:
     bool last_directional_ = false;
     bool last_car_material_ = false;
     bool car_material_disabled_ = false;
+    bool world_map_probe_disabled_ = false;
     bool directional_disabled_ = false;
     bool weather_fog_disabled_ = false;
     bool weather_fog_logged_ = false;
@@ -1939,7 +1950,7 @@ bool VulkanBackend::CreateLayouts() {
         b[i].binding = i;
         b[i].descriptorCount = 1;
         b[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
-                              : i < vkshader::kBindingSamplers ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+                              : (i < vkshader::kBindingSamplers || i == vkshader::kBindingWorldSpecular) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
                                                                : VK_DESCRIPTOR_TYPE_SAMPLER;
         b[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     }
@@ -2677,7 +2688,7 @@ void VulkanBackend::SetScissor(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
 
 // the draw's descriptor set: the ring at b0 and b1 (offsets bound with it), the views and samplers; one per
 // combination a frame
-VkDescriptorSet VulkanBackend::Set(const VkImageView views[4], const VkSampler samplers[4]) {
+VkDescriptorSet VulkanBackend::Set(const VkImageView views[4], const VkSampler samplers[4], VkImageView world_specular) {
     Frame& f = CurrentFrame();
     if (f.set_gen != view_gen_) {
         // a view went since these were made: new ones from here, the pools reset with the frame
@@ -2686,12 +2697,13 @@ VkDescriptorSet VulkanBackend::Set(const VkImageView views[4], const VkSampler s
         f.pools_dirty = true;
     }
     uint64_t key = Hash(views, sizeof(VkImageView) * 4, Hash(samplers, sizeof(VkSampler) * 4));
+    key=Hash(&world_specular,sizeof(world_specular),key);
     if (auto it = f.sets.find(key); it != f.sets.end()) return it->second;
     VkDescriptorSet set = VK_NULL_HANDLE;
     for (;;) {
         if (f.pool_at == f.pools.size()) {
             VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSetsPerPool * 2},
-                                             {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerPool * 4},
+                                             {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerPool * 5},
                                              {VK_DESCRIPTOR_TYPE_SAMPLER, kSetsPerPool * 4}};
             VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
             pi.maxSets = kSetsPerPool;
@@ -2709,7 +2721,7 @@ VkDescriptorSet VulkanBackend::Set(const VkImageView views[4], const VkSampler s
         f.pool_at++;
     }
     VkDescriptorBufferInfo bi{f.upload.buf, 0, kUboRange};
-    VkDescriptorImageInfo ii[4], si[4];
+    VkDescriptorImageInfo ii[5], si[4];
     VkWriteDescriptorSet w[vkshader::kBindings];
     for (uint32_t i = 0; i < vkshader::kBindings; i++) {
         w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -2719,6 +2731,10 @@ VkDescriptorSet VulkanBackend::Set(const VkImageView views[4], const VkSampler s
         if (i < 2) {
             w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
             w[i].pBufferInfo = &bi;
+        } else if (i == vkshader::kBindingWorldSpecular) {
+            ii[4] = {VK_NULL_HANDLE, world_specular ? world_specular : dummy_[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            w[i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            w[i].pImageInfo = &ii[4];
         } else if (i < vkshader::kBindingSamplers) {
             uint32_t s = i - vkshader::kBindingTextures;
             ii[s] = {VK_NULL_HANDLE, views[s] ? views[s] : dummy_[0].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -3507,7 +3523,7 @@ void VulkanBackend::EnsureSkyPanoramas() {
 
 void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
                                       bool sky, bool weather_fog, bool directional,
-                                      bool car_material) {
+                                      bool car_material, unsigned world_map_probe) {
     if (auto it = shader_src_.find(sh.pkey ^ kPixelKeySalt); it != shader_src_.end()) {
         sh.ph = it->second;
         sh.ps = modules_[sh.ph];
@@ -3527,6 +3543,7 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
         src = sunset::FogPixelHlsl(std::move(src),pk.final_abcd==0x00010c00u);
         if (directional && !src.empty()) src=sunset::DirectionalPixelHlsl(std::move(src));
         if (car_material && !src.empty()) src=sunset::CarMaterialPixelHlsl(std::move(src));
+        if (world_map_probe && !src.empty()) src=sunset::WorldMapProbePixelHlsl(std::move(src),world_map_probe);
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
     }
     sh.ps = Module(src, "main", vkshader::Stage::Pixel, sh.ph);
@@ -3763,8 +3780,64 @@ VkImageView VulkanBackend::BindReplacement(int stage, const TextureDesc& d, uint
     Transition(t->img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     stages.fmt[stage] = t->fmt;
     stages.levels[stage] = t->levels;
-    if(stages.material_trace)stages.material_replacement[stage]=hash;
+    if(stages.material_trace || stages.world_map_probe)stages.material_replacement[stage]=hash;
     return t->img.view;
+}
+
+// Auxiliary map is not a guest texture: its destination hash comes from the
+// verified ReTex material pairing, even when the Xbox never loads that name.
+// Reuse the existing async DDS reader, budget, resolution and texture GC.
+VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash) {
+    // A normal guest key is a 32-bit guest data VA plus a valid palette VA.
+    // 0xffffffff cannot be a valid palette VA; reserve this high word for
+    // diagnostic auxiliary textures.
+    const uint64_t key=0xffffffff00000000ull | hash;
+    auto it=textures_.find(key);
+    if(it!=textures_.end()){
+        auto& t=it->second;
+        t.frame=presents_+1;
+        Transition(t.img,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return t.img.view;
+    }
+    constexpr VkDeviceSize kFrameBudget=24ull<<20;
+    if(!rep_cap_ || rep_budget_>=kFrameBudget)return VK_NULL_HANDLE;
+    auto im=Reps().Take(hash,bc_,rep_cap_);
+    if(!im)return VK_NULL_HANDLE;
+    Tex tx{};
+    tx.replaced=hash;
+    switch(im->host){
+        case Host::BC1: tx.fmt=VK_FORMAT_BC1_RGBA_UNORM_BLOCK; break;
+        case Host::BC2: tx.fmt=VK_FORMAT_BC2_UNORM_BLOCK; break;
+        case Host::BC3: tx.fmt=VK_FORMAT_BC3_UNORM_BLOCK; break;
+        default: tx.fmt=kBgra; break;
+    }
+    tx.levels=uint32_t(im->levels.size());
+    if(!CreateImage(tx.img,tx.fmt,im->w,im->h,1,1,tx.levels,
+                    VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    VK_IMAGE_VIEW_TYPE_2D,false)){
+        Retire(tx.img);
+        return VK_NULL_HANDLE;
+    }
+    Transition(tx.img,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    for(uint32_t l=0;l<tx.levels;++l){
+        const auto& px=im->levels[l];
+        Alloc a=Upload(px.size(),16);
+        if(!a.cpu){Retire(tx.img);return VK_NULL_HANDLE;}
+        std::memcpy(a.cpu,px.data(),px.size());
+        VkBufferImageCopy c{a.off,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,l,0,1},
+            {0,0,0},{std::max(im->w>>l,1u),std::max(im->h>>l,1u),1}};
+        vkCmdCopyBufferToImage(Cb(),a.buf,tx.img.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&c);
+    }
+    Transition(tx.img,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    rep_budget_+=im->bytes;
+    g_perf.tex_bytes+=im->bytes;
+    ++g_perf.texes;
+    tx.frame=presents_+1;
+    LOGR("sunset: world map probe uploaded hash=%08X size=%ux%u levels=%u format=%u",
+         hash,im->w,im->h,tx.levels,unsigned(tx.fmt));
+    auto view=tx.img.view;
+    textures_.emplace(key,std::move(tx));
+    return view;
 }
 
 VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& stages) {
@@ -3993,6 +4066,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     const auto* material_cfg=sunset::Get();
     stages.material_trace=material_cfg && material_cfg->material_trace &&
         s.sunset_car_specular[3]!=0.f && !tagged_sky;
+    if(material_cfg && !tagged_sky && s.sunset_world_light[3]==1.f &&
+       game::Opt().texture_packs && !world_map_probe_disabled_)
+        stages.world_map_probe=material_cfg->world_map_probe;
     if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) {
         if (log_sky) LOGR("sunset: scattering rejected: texture binding or target");
         return;
@@ -4173,6 +4249,65 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         BuildPipelineKey(s,a,sh,k);
         pipe=EnsurePipeline(k,sh.vs,sh.ps);
     }
+    // Keep the already-working directional pipeline as fallback. Select a
+    // separate, temporary shader only after the original pipeline exists.
+    VkImageView world_map_view=VK_NULL_HANDLE, world_specular_view=VK_NULL_HANDLE;
+    uint32_t world_map_hash=0;
+    const sunset::WorldMapPair* world_map_pair=nullptr;
+    if(pipe && directional && stages.world_map_probe && s.vs &&
+       (stages.world_map_probe<=4 || s.sunset_world_specular[3]>0.f) &&
+       SimpleState(s,kMZWriteEnable) && !s.textures[3] &&
+       pk.tex[3].kind==kTexNone && pk.tex[0].kind==kTex2D &&
+       !pk.tex[0].rect && !pk.tex[0].shadow && !pk.tex[0].flags &&
+       !stages.rt[0] &&
+       sunset::IsWorldMapProbeKey(s.vs->hash,sh.vkey,pk.tex_modes,pk.count,
+                                 pk.final_efg,pk.rgb_in,pk.rgb_out)){
+        world_map_pair=sunset::FindWorldMapPair(stages.material_replacement[0]);
+        if(world_map_pair){
+            const auto& p=*world_map_pair;
+            // All three effective resources must belong to the same pack.
+            // Never use a companion from a pack overridden by another mod.
+            const std::filesystem::path base=texpacks::PathOf(p.diffuse);
+            const std::filesystem::path normal=texpacks::PathOf(p.normal);
+            const std::filesystem::path specular=texpacks::PathOf(p.specular);
+            const bool complete=!base.empty() && !normal.empty() && !specular.empty() &&
+                base.parent_path()==normal.parent_path() &&
+                base.parent_path()==specular.parent_path();
+            if(!complete){
+                static std::unordered_set<uint32_t> missing;
+                if(missing.insert(p.diffuse).second)
+                    LOGR("sunset: world map probe skipped diffuse=%08X; companion missing or pack mismatch",p.diffuse);
+            } else {
+                world_map_hash=sunset::WorldMapProbeHash(p,stages.world_map_probe);
+                const bool shading=stages.world_map_probe>=5;
+                auto view=BindWorldMapProbe(world_map_hash);
+                if(gpu_failed_)return;
+                auto spec=shading?BindWorldMapProbe(p.specular):VK_NULL_HANDLE;
+                if(gpu_failed_)return;
+                if(view && (!shading || spec)){
+                    DrawShaders probe=sh;
+                    // Separate cache key for every diagnostic channel.
+                    probe.pkey=Hash(&pk,sizeof(pk)) ^
+                        (0x5353574d41503030ull + stages.world_map_probe);
+                    EnsurePixelShader(pk,probe,false,true,true,false,stages.world_map_probe);
+                    PsoKey probe_key{};
+                    VkPipeline probe_pipe=VK_NULL_HANDLE;
+                    if(probe.ps){
+                        BuildPipelineKey(s,a,probe,probe_key);
+                        probe_pipe=last_pipe_ && !std::memcmp(&probe_key,&last_pso_,sizeof(probe_key))
+                            ?last_pipe_:EnsurePipeline(probe_key,probe.vs,probe.ps);
+                    }
+                    if(probe_pipe){
+                        sh=probe; k=probe_key; pipe=probe_pipe; world_map_view=view;
+                        world_specular_view=spec;
+                    } else {
+                        world_map_probe_disabled_=true;
+                        LOGE("sunset: world map probe shader/pipeline unavailable; keeping directional world lighting");
+                    }
+                }
+            }
+        }
+    }
     last_pso_ = k;
     last_pipe_ = pipe;
     if (!pipe) return;
@@ -4231,7 +4366,12 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             const float scale=float(draw_rt_->w)/size.w;
             d.directional[4]={float(s.viewport.x)*scale,float(s.viewport.y)*scale,
                               float(s.viewport.w)*scale,float(s.viewport.h)*scale};
-            dc=Constants(&d,sizeof(d));
+            if(world_specular_view){
+                const WorldMaterialDrawConstants material{d,s.sunset_world_specular};
+                dc=Constants(&material,sizeof(material));
+            } else {
+                dc=Constants(&d,sizeof(d));
+            }
         } else {
             dc=Constants(&fog,sizeof(fog));
         }
@@ -4283,7 +4423,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         stages.view[1]=sky_panorama_[sky_panorama_rain_?1:0].view;
         samplers[0]=samplers[1]=sky_panorama_sampler_;
     }
-    VkDescriptorSet set = Set(stages.view, samplers);
+    if(world_map_view)stages.view[3]=world_map_view;
+    VkDescriptorSet set = Set(stages.view, samplers,world_specular_view);
+    if(!set)return;
 
     // the rendering
     BeginRender(draw_rt_ ? &draw_rt_->img : nullptr, draw_ds_ ? &draw_ds_->img : nullptr);
@@ -4322,6 +4464,21 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         vkCmdDrawIndexed(Cb(), a.index_count, 1, 0, a.base_vertex, 0);
     } else {
         vkCmdDraw(Cb(), a.draw_count, 1, 0, 0);
+    }
+    if(world_map_view && world_map_pair){
+        static std::unordered_set<uint64_t> announced;
+        const uint64_t identity=(uint64_t(stages.world_map_probe)<<32)|world_map_pair->diffuse;
+        const bool first=announced.insert(identity).second;
+        if(first && world_specular_view){
+            const auto& e=s.sunset_world_specular;
+            LOGR("sunset: world material shading draw recorded mode=%s diffuse=%08X normal=%08X specular=%08X fog=%d power=%.3f energy=%.3f/%.3f/%.3f",
+                 sunset::WorldMapProbeName(stages.world_map_probe),world_map_pair->diffuse,
+                 world_map_pair->normal,world_map_pair->specular,int(use_fog),
+                 double(e[3]),double(e[0]),double(e[1]),double(e[2]));
+        } else if(first)
+            LOGR("sunset: world map probe draw recorded mode=%s name=%s diffuse=%08X map=%08X slot=3 fog=%d",
+                 sunset::WorldMapProbeName(stages.world_map_probe),world_map_pair->name,
+                 world_map_pair->diffuse,world_map_hash,int(use_fog));
     }
     // M5B3A: observe actual opaque material bindings after a successful draw.
     // No normal/specular-map classification is inferred from DDS format alone.

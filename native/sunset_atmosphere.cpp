@@ -13,6 +13,7 @@ Atmosphere BuildAtmosphere(const WeatherState& state, bool disable_vanilla_glare
     a.distance_fog=BuildFog(state);
     a.world_light=BuildWorldLightTint(state);
     a.directional_energy=BuildDirectionalEnergy(state);
+    a.world_specular=WorldSpecularEnergy(state);
     a.car_energy=CarLightEnergy(state);
     a.car_light=BuildCarLightTint(a.car_energy,state.clear_noon_car);
     a.car_specular_scale=BuildCarSpecularScale(a.car_energy,state.clear_noon_car);
