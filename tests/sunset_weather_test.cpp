@@ -30,6 +30,8 @@ int main(){
         assert(near(e.State().clear_noon_light[i],5.4));
     const auto noon_reference=e.State().clear_noon_light;
     const auto noon_diffuse=e.State().clear_noon_diffuse;
+    const auto noon_car=e.State().clear_noon_car;
+    assert(noon_car[0][3]==1.f);
     for(size_t i=0;i<3;++i)assert(near(noon_diffuse[i],4.f));
     e.Step(.25,false); assert(near(e.State().time,.5)); assert(e.State().phase==RainPhase::Dry);
     tick(e,2); assert(near(e.State().time,.5+.5/kDaySeconds));
@@ -43,6 +45,8 @@ int main(){
     assert(e.State().clear_noon_light==noon_reference);
     assert(midnight.State().clear_noon_diffuse==noon_diffuse);
     assert(e.State().clear_noon_diffuse==noon_diffuse);
+    assert(e.State().clear_noon_car==noon_car);
+    assert(midnight.State().clear_noon_car==noon_car);
     c.time.force_time=.25f; WeatherEngine at(c,5,-1); assert(near(at.State().At(WeatherField::FogEnd)[0],1)); assert(!at.State().world_lights);
     c.time.real_time=true; at.Step(.25,true,.99); assert(near(at.State().time,.25));
     c.time.force_time=-1; WeatherEngine real(c,5,.99); assert(near(real.State().time,.99)); real.Step(.25,false,.02); assert(near(real.State().time,.99)); real.Step(.25,true,.02); assert(near(real.State().time,.02));

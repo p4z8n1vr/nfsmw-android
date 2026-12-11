@@ -505,6 +505,28 @@ X86_FUNC(sub_000D5CA0) {
     __imp__sub_000D5CA0(ctx, base);
 }
 
+// CarRenderInfo::Render (0x255490, documented in replay.cpp). Scope its
+// original call without modifying guest registers, arguments or return.
+X86_EXTERN_FUNC(__imp__sub_00255490);
+X86_FUNC(sub_00255490) {
+    if (!sunset::CurrentAtmosphere()) return __imp__sub_00255490(ctx,base);
+    static bool announced=false;
+    if(!announced){announced=true;LOGR("sunset: car render scope connected");}
+    sunset::CarRenderScope scope(true);
+    __imp__sub_00255490(ctx,base);
+}
+
+// Per-view car render connection (0x257E70). Diagnostic scope only.
+// The deferred opaque material is classified at the actual draw.
+X86_EXTERN_FUNC(__imp__sub_00257E70);
+X86_FUNC(sub_00257E70) {
+    if (!sunset::CurrentAtmosphere()) return __imp__sub_00257E70(ctx,base);
+    static thread_local bool announced=false;
+    if(!announced){announced=true;LOGR("sunset: car connection scope connected");}
+    sunset::CarConnectionScope scope(true);
+    __imp__sub_00257E70(ctx,base);
+}
+
 // Vehicle headlights and flares (0x24AB90): PVehicle::mGlareState (at [esp + 4]) bits | 7
 // turns on front headlights, flares and illuminated light textures on all vehicles
 X86_EXTERN_FUNC(__imp__sub_0024AB90);

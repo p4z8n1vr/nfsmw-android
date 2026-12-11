@@ -1434,6 +1434,22 @@ HLE_STDCALL(D3DDevice_SetPixelShaderConstant, 3) {
 // Do not change guest registers or the persistent D3D state, and do not replace oFog.
 static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (!g_backend) return;
+    // Capture classification even for guest draws that do not use fog.
+    // The renderer decides eligibility; restore the persistent state after submission.
+    struct RestoreCar {
+        std::array<float,4>& tint; std::array<float,4>& spec;
+        std::array<float,4> old_tint,old_spec;
+        ~RestoreCar(){tint=old_tint;spec=old_spec;}
+    } restore_car{g_state.sunset_car_light,g_state.sunset_car_specular,
+                  g_state.sunset_car_light,g_state.sunset_car_specular};
+    if(const auto* car_atmosphere=sunset::CurrentAtmosphere();car_atmosphere){
+        // Geometry is submitted outside the car render wrappers as well.
+        // Carry the weather sample; only the verified material may consume it.
+        g_state.sunset_car_light=car_atmosphere->car_light;
+        g_state.sunset_car_specular=car_atmosphere->car_energy[2];
+        g_state.sunset_car_specular[3]=sunset::InCarRender()?1.f:
+            sunset::InCarConnection()?2.f:3.f;
+    }
     // All verified sky geometry on the player target uses one analytic background.
     // Legacy clouds are intentionally not composited during this visual isolation pass.
     const auto submit = [&] {

@@ -40,6 +40,7 @@ static_assert(kWeatherFields.size() == 38);
 
 using WeatherVector = std::array<float, 4>;
 using WeatherSample = std::array<WeatherVector, kWeatherFields.size()>;
+using CarLightSample = std::array<WeatherVector,3>; // ambient, diffuse, specular; ambient.w=valid
 enum class RainPhase : uint8_t { Dry, Light, Heavy };
 const char* PhaseName(RainPhase phase) noexcept;
 
@@ -56,6 +57,7 @@ struct WeatherState {
     WeatherSample values{};
     WeatherVector clear_noon_light{};
     WeatherVector clear_noon_diffuse{};
+    CarLightSample clear_noon_car{};
     const WeatherVector& At(WeatherField field) const noexcept {
         return values[static_cast<size_t>(field)];
     }
@@ -90,6 +92,27 @@ inline WeatherVector WorldDiffuseEnergy(const WeatherState& w) noexcept {
         if(!std::isfinite(color[i])||color[i]<0.f)return {-1.f,-1.f,-1.f,0.f};
         result[i]=std::min(color[i],4.f)*std::min(intensity,8.f);
     }
+    return result;
+}
+
+// Car-specific intensity replaces the world intensity in this compatibility
+// mapping. Keep the original weather colors; never apply both intensities.
+inline CarLightSample CarLightEnergy(const WeatherState& w) noexcept {
+    constexpr WeatherField colors[]={WeatherField::AmbientColor,WeatherField::DiffuseColor,
+                                      WeatherField::SpecularColor};
+    constexpr WeatherField intensities[]={WeatherField::CarAmbientIntensity,WeatherField::CarDiffuseIntensity,
+                                           WeatherField::CarSpecularIntensity};
+    CarLightSample result{};
+    for(size_t k=0;k<3;++k){
+        const float intensity=w.At(intensities[k])[0];
+        if(!std::isfinite(intensity)||intensity<0.f)return {};
+        for(size_t i=0;i<3;++i){
+            const float color=w.At(colors[k])[i];
+            if(!std::isfinite(color)||color<0.f)return {};
+            result[k][i]=std::min(color,4.f)*std::min(intensity,8.f);
+        }
+    }
+    result[0][3]=1.f;
     return result;
 }
 

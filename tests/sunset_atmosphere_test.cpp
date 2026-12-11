@@ -6,6 +6,20 @@
 using namespace sunset;
 static void put(WeatherState& s,WeatherField f,WeatherVector v){s.values[static_cast<size_t>(f)]=v;}
 int main(){
+    assert(!InCarRender());
+    { CarRenderScope a(true); assert(InCarRender());
+      { CarRenderScope b(false); assert(!InCarRender()); }
+      assert(InCarRender()); }
+    assert(!InCarRender());
+    assert(!InCarConnection());
+    { CarConnectionScope outer(true);
+      assert(InCarConnection() && !InCarRender());
+      { CarRenderScope inner(true);
+        assert(InCarConnection() && InCarRender()); }
+      assert(InCarConnection() && !InCarRender());
+      { CarConnectionScope nested(false); assert(!InCarConnection()); }
+      assert(InCarConnection()); }
+    assert(!InCarConnection() && !InCarRender());
     WeatherState s;
     put(s,WeatherField::FogColor,{.499495357f,.663963497f,.828431368f,0});
     put(s,WeatherField::CloudColor,{.765835285f,.873723626f,.995098054f,.502f});

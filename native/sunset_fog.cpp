@@ -37,6 +37,33 @@ WorldLightTint BuildWorldLightTint(const WeatherState& w) noexcept {
         result[i]=std::clamp(energy[i]/reference[i],.08f,1.6f);
     return result;
 }
+WorldLightTint BuildCarLightTint(const CarLightSample& now,const CarLightSample& noon) noexcept {
+    constexpr WorldLightTint invalid{1.f,1.f,1.f,0.f};
+    if(now[0][3]!=1.f||noon[0][3]!=1.f)return invalid;
+    WorldLightTint result=invalid;
+    for(size_t i=0;i<3;++i){
+        const float value=now[0][i]+.35f*now[1][i];
+        const float reference=noon[0][i]+.35f*noon[1][i];
+        if(!std::isfinite(value)||value<0.f||!std::isfinite(reference)||reference<=.0001f)
+            return invalid;
+        result[i]=std::clamp(value/reference,.08f,1.6f);
+    }
+    result[3]=1.f;
+    return result;
+}
+bool IsCarLightingKey(uint64_t vertex_hash,uint64_t vertex_key,uint32_t tex_modes) noexcept {
+    // Observed 32-byte position/UV/float3 reflective layout. The fingerprint
+    // alone does not establish identity: the verified combiner and pass are required.
+    return vertex_hash==0xD8F3D0B9331BA0BFull &&
+           vertex_key==0xF6C536D80BC9BD6Cull && tex_modes==0x00021061u;
+}
+bool IsVerifiedCarMaterial(uint32_t count,uint32_t final_efg,
+    const uint32_t* rgb_in,const uint32_t* rgb_out) noexcept {
+    return (count&0xffu)==3u && final_efg==0x00001c00u &&
+        rgb_in[0]==0x0804090au && rgb_out[0]==0x000000cdu &&
+        rgb_in[1]==0x0c20051cu && rgb_out[1]==0x00000c00u &&
+        rgb_in[2]==0x0c201c0du && rgb_out[2]==0x00000c00u;
+}
 DirectionalEnergy BuildDirectionalEnergy(const WeatherState& w) noexcept {
     DirectionalEnergy e{};
     const auto total=WorldLightEnergy(w);

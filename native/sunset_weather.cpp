@@ -68,6 +68,7 @@ WeatherEngine::WeatherEngine(const Config& config, uint32_t seed, double local_d
     Sample();
     state_.clear_noon_light = WorldLightEnergy(state_);
     state_.clear_noon_diffuse = WorldDiffuseEnergy(state_);
+    state_.clear_noon_car = CarLightEnergy(state_);
     state_.time = initial_time;
     Sample();
 }

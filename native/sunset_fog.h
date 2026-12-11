@@ -8,6 +8,12 @@ namespace sunset {
 using FogParams = std::array<float,4>; // start, end, power, exponent
 using WorldLightTint = std::array<float,4>;
 WorldLightTint BuildWorldLightTint(const WeatherState& weather) noexcept;
+// Already-shaded RGB compatibility only. Do not fold specular into this tint.
+WorldLightTint BuildCarLightTint(const CarLightSample& now,const CarLightSample& noon) noexcept;
+bool IsCarLightingKey(uint64_t vertex_hash,uint64_t vertex_key,uint32_t tex_modes) noexcept;
+// Exact opaque material verified by the on-device identity probe.
+bool IsVerifiedCarMaterial(uint32_t count,uint32_t final_efg,
+    const uint32_t* rgb_in,const uint32_t* rgb_out) noexcept;
 struct FogUniform {
     FogParams params{};
     std::array<float,4> reference{}; // start, end, provisional reference flag, reserved

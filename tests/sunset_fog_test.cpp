@@ -113,5 +113,44 @@ int main(){
            DirectionalTint(de,west,lowSun,neutral));
     dw.clear_noon_light={};
     assert(BuildDirectionalEnergy(dw)[0][3]==0.f);
+    WeatherState car{};
+    car.values[size_t(WeatherField::AmbientColor)]={.5f,.6f,.8f,0};
+    car.values[size_t(WeatherField::DiffuseColor)]={1.f,.8f,.6f,0};
+    car.values[size_t(WeatherField::SpecularColor)]={1.f,1.f,1.f,0};
+    car.values[size_t(WeatherField::CarAmbientIntensity)][0]=1.f;
+    car.values[size_t(WeatherField::CarDiffuseIntensity)][0]=1.f;
+    car.values[size_t(WeatherField::CarSpecularIntensity)][0]=1.f;
+    car.clear_noon_car=CarLightEnergy(car);
+    assert(car.clear_noon_car[0][3]==1.f);
+    auto ct=BuildCarLightTint(CarLightEnergy(car),car.clear_noon_car);
+    for(size_t i=0;i<4;++i)assert(std::abs(ct[i]-1.f)<1e-5f);
+    car.values[size_t(WeatherField::AmbientIntensity)][0]=7.f;
+    car.values[size_t(WeatherField::DiffuseIntensity)][0]=3.f;
+    assert(BuildCarLightTint(CarLightEnergy(car),car.clear_noon_car)==ct);
+    car.values[size_t(WeatherField::CarDiffuseIntensity)][0]=0.f;
+    ct=BuildCarLightTint(CarLightEnergy(car),car.clear_noon_car);
+    assert(ct[0]<1.f&&ct[3]==1.f);
+    car.values[size_t(WeatherField::CarSpecularIntensity)][0]=.2f;
+    assert(std::abs(CarLightEnergy(car)[2][0]-.2f)<1e-5f);
+    assert(BuildCarLightTint(CarLightEnergy(car),car.clear_noon_car)==ct);
+    car.values[size_t(WeatherField::CarAmbientIntensity)][0]=NAN;
+    assert(BuildCarLightTint(CarLightEnergy(car),car.clear_noon_car)[3]==0.f);
+    assert(BuildCarLightTint({},car.clear_noon_car)[3]==0.f);
+    assert(IsCarLightingKey(0xD8F3D0B9331BA0BFull,0xF6C536D80BC9BD6Cull,0x00021061u));
+    assert(!IsCarLightingKey(0,0xF6C536D80BC9BD6Cull,0x00021061u));
+    assert(!IsCarLightingKey(0xD8F3D0B9331BA0BFull,0xF6C536D80BC9BD6Cull,1));
+    uint32_t car_in[8]={0x0804090au,0x0c20051cu,0x0c201c0du};
+    uint32_t car_out[8]={0x000000cdu,0x00000c00u,0x00000c00u};
+    assert(IsVerifiedCarMaterial(3,0x00001c00u,car_in,car_out));
+    assert(!IsVerifiedCarMaterial(1,0x00001c00u,car_in,car_out));
+    assert(!IsVerifiedCarMaterial(3,0,car_in,car_out));
+    for(size_t i=0;i<3;++i){
+        car_in[i]^=1u;
+        assert(!IsVerifiedCarMaterial(3,0x00001c00u,car_in,car_out));
+        car_in[i]^=1u;
+        car_out[i]^=1u;
+        assert(!IsVerifiedCarMaterial(3,0x00001c00u,car_in,car_out));
+        car_out[i]^=1u;
+    }
     std::cout<<"PASS: world lighting, fog/no-fog SDK HLSL variants, alpha preservation, fallback\n";
 }

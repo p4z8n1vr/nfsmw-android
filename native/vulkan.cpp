@@ -4014,9 +4014,19 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                  int(draw_ds_ && s.rs[kRsZEnable]),SimpleState(s,kMBlendEnable),pk.final_abcd);
         }
     }
+    // Preserve the prior fog/lighting path for every unclassified material.
+    // The device identity probe confirmed this deferred opaque material on
+    // the player and traffic cars. Do not promote blended/reflection passes.
+    const bool car_lighting=weather_fog && !sub_h &&
+        s.sunset_car_specular[3]==3.f && s.sunset_car_light[3]==1.f &&
+        sh.prog && s.vs &&
+        sunset::IsCarLightingKey(s.vs->hash,sh.vkey,pk.tex_modes) &&
+        SimpleState(s,kMZWriteEnable) && a.regs==0x0007 &&
+        pk.tex[1].kind==kTexCube &&
+        sunset::IsVerifiedCarMaterial(pk.count,pk.final_efg,pk.rgb_in,pk.rgb_out);
     // Only the observed world programs, on the captured player target.
     // Unknown layouts and frames before a valid camera keep M5B1A.
-    bool directional=weather_fog && !directional_disabled_ && sh.prog &&
+    bool directional=weather_fog && !car_lighting && !directional_disabled_ && sh.prog &&
         !sub_h && s.viewport.w && s.viewport.h &&
         s.sunset_directional[5][3]==1.f &&
         sunset::IsDirectionalWorldKey(sh.vkey);
@@ -4154,7 +4164,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             float(s.viewport.w)*scale, float(s.viewport.h)*scale}};
         dc = Constants(&atmosphere, sizeof(atmosphere));
     } else if (weather_fog) {
-        const FogDrawConstants fog{c,sunset::MakeFogUniform(s.sunset_fog,c.fog[0],c.fog[1],s.sunset_world_light)};
+        const auto& tint=car_lighting?s.sunset_car_light:s.sunset_world_light;
+        const FogDrawConstants fog{c,sunset::MakeFogUniform(s.sunset_fog,c.fog[0],c.fog[1],tint)};
         if (directional) {
             DirectionalDrawConstants d{fog,s.sunset_directional};
             const float scale=float(draw_rt_->w)/size.w;
@@ -4251,6 +4262,18 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         vkCmdDrawIndexed(Cb(), a.index_count, 1, 0, a.base_vertex, 0);
     } else {
         vkCmdDraw(Cb(), a.draw_count, 1, 0, 0);
+    }
+    if(weather_fog && car_lighting){
+        static bool car_fog=false,car_clear=false;
+        bool& announced=use_fog?car_fog:car_clear;
+        if(!announced){
+            announced=true;
+            const auto& c=s.sunset_car_light;
+            const auto& spec=s.sunset_car_specular;
+            LOGR("sunset: car lighting draw recorded mode=%s key=%016llX tint=%.3f/%.3f/%.3f specular_input=%.3f/%.3f/%.3f",
+                 use_fog?"fog":"no-fog",static_cast<unsigned long long>(sh.vkey),
+                 double(c[0]),double(c[1]),double(c[2]),double(spec[0]),double(spec[1]),double(spec[2]));
+        }
     }
     if (weather_fog) {
         // Report actual directional draw submission separately in each mode.
