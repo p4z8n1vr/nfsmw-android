@@ -4,17 +4,64 @@
 #include <string>
 #include <string_view>
 namespace sunset {
-// Exact destination hashes from ReTex 2.02 meta.json. Only the three
-// diffuse materials observed in the M5B3A multi-texture device trace.
+// Exact destination hashes from ReTex 2.02 meta.json. Complete explicit
+// diffuse/_NORMAL/_SPEC pairs; shader and effective pack checks remain required.
 // This is a resource pairing, not a claim about normal/specular encoding.
 struct WorldMapPair {
     const char* name;
     uint32_t diffuse, normal, specular;
 };
-inline constexpr std::array<WorldMapPair,3> kWorldMapPairs{{
+inline constexpr std::array<WorldMapPair,50> kWorldMapPairs{{
+    {"ARC_COURTGD_02",0x05dbf74du,0x623fe275u,0xcb718837u},
+    {"ARC_BS_TILES_01",0x6e7dfea9u,0x351c8a51u,0x140a8913u},
+    {"TRNS_ALL_LZ_PAVEMENTA_WDIAL_01",0xb8c6da93u,0x63ad9afbu,0x06eb673du},
+    {"TRNS_ALL_LZ_PAVEMENTB_WDIAL_01",0xbcd16bb4u,0xf6877cfcu,0xaa32d4feu},
+    {"TRNS_ALL_LZ_PAVEMENTA_YDIAL_01",0x914a8455u,0xaa3c767du,0xa5a97a3fu},
+    {"TRNS_ALL_LZ_PAVEMENTB_YDIAL_01",0x95551576u,0x3d16587eu,0x48f0e800u},
+    {"TRNS_ALL_LA_PAVEMENTA_YD_01",0x491d7b26u,0x461d782eu,0xcd4c5bb0u},
+    {"TRNS_ALL_LAB_PAVEMENTA_WLYL_01",0xb56a97d3u,0x158ff03bu,0xd5b76c7du},
+    {"TRNS_ALL_LAB_PAVEMENTB_WLYL_01",0x29e708d4u,0x21c5161cu,0x10f7a61eu},
+    {"TRNS_ALL_LB_PAVEMENTA_WL_01",0xdbd78f2du,0xde05de55u,0xdbc70c17u},
+    {"TRNS_ALL_LB_PAVEMENTB_WL_01",0x28d1cbeeu,0x194617f6u,0x0cba6978u},
+    {"TRNS_ALL_LAB_PAVEMENTA_WDYD_01",0xa2bcefc3u,0x6fb1fa2bu,0x06ee3a6du},
+    {"TRNS_ALL_LAB_PAVEMENTB_WDYD_01",0x173960c4u,0x7be7200cu,0x422e740eu},
+    {"TRNS_ALL_LB_PAVEMENTA_WD_01",0xdbd32c25u,0xb320344du,0x37e3840fu},
+    {"TRNS_ALL_LB_PAVEMENTB_WD_01",0x28cd68e6u,0xee606deeu,0x68d6e170u},
     {"TRNS_ALL_LA_PAVEMENTA_YL_01",0x4921de2eu,0x71032236u,0x712fe3b8u},
+    {"TRNS_ALL_LA_PAVEMENTB_YL_01",0x961c1aefu,0xac435bd7u,0xa2234119u},
+    {"TRNS_ALL_LB_PAVEMENTA_NL_01",0xdb34b2a4u,0x257795ecu,0xb767f1eeu},
+    {"TRNS_ALL_LB_PAVEMENTB_NL_01",0x282eef65u,0x60b7cf8du,0xe85b4f4fu},
+    {"TRNS_ALL_LA_PAVEMENTB_YD_01",0x9617b7e7u,0x815db1cfu,0xfe3fb911u},
     {"TRNS_ALL_LZ_PAVEMENTA_WD_01",0xa0405c3du,0x19035965u,0xf80a8327u},
+    {"TRNS_ALL_LZ_PAVEMENTB_WD_01",0xed3a98feu,0x54439306u,0x28fde088u},
+    {"TRNS_COBBLEA_01",0x8606124du,0xc09d9d75u,0xf1248337u},
+    {"TRNS_GRASSA_LC_PAVA_WL_PAVATRANS_01",0x5c5c9cacu,0x8362e6f4u,0xf2bb60f6u},
+    {"TRNS_GRASSA_LC_PAVEMENTA_WL_01",0xc48ab616u,0x6cdd051eu,0xefe3eca0u},
+    {"TRNS_GRAVELA_LC_PAVEMENTB_GRAVELA_01",0xdf432877u,0x1e52e05fu,0x4bf803a1u},
+    {"TRNS_GRAVELA_LD_GRAVELA_01",0x6af91977u,0xc5cfb15fu,0x9c0c94a1u},
+    {"TRNS_ALL_LW_PAVEMENTA_INT_01",0xbe10f98au,0xfc2e5e12u,0x25627894u},
+    {"TRNS_ALL_LW_PAVEMENTB_INT_01",0xaa52ce6bu,0x9f75cbd3u,0x74c18215u},
+    {"RO_GENFILL_CRK",0xd5a08d5fu,0x7ce0b047u,0x2580b989u},
+    {"TRNS_DIRTPATHA_02",0x49de48e7u,0xc3f722cfu,0x39c8ea11u},
+    {"TRNS_DIRTPATHA_GRASSA_02",0xc9f5ec67u,0x6fa3d64fu,0xc3b2bd91u},
+    {"TRNS_DIRTPATHA_LA_DIRTPATHA_01",0xe834aa72u,0x5ef4f9fau,0xc680fa7cu},
+    {"TRNS_DIRTPATHA_LC_DIRTPATHA_GRASSA_01",0xf34f8d74u,0xe11626bcu,0x598c0ebeu},
     {"TRNS_ALL_LZ_SIDEWALKA_01",0xb7bc8b97u,0x92397f7fu,0x916c5ac1u},
+    {"TRNS_ALL_LZ_SIDEWALKA_02",0xb7bc8b98u,0x7e7b5460u,0x93c18362u},
+    {"TRNS_ALL_LZ_SIDEWALKB_01",0xb7bd17f8u,0x179634c0u,0x05e8cbc2u},
+    {"TRNS_ALL_LZ_SIDEWALKA_DRIVEWAY_01",0x5fa6f061u,0x11fd5d09u,0xd6a74dcbu},
+    {"TRNS_ALL_LZ_PAVEMENTA_PED_01",0x97fbd9bbu,0x1db6fd23u,0xb7661f65u},
+    {"TRNS_ALL_LZ_PAVEMENTB_PED_01",0x843dae9cu,0xc0fe6ae4u,0x06c528e6u},
+    {"TRNS_COBBLEA_LA_COBBLEA_01",0x80015be0u,0xc1ba03a8u,0xff7bc0aau},
+    {"TRNS_COBBLEA_LC_COBBLEA_CURBA_01",0x07a4f3eeu,0xf5fc3ff6u,0x75c69178u},
+    {"TER_COBBLE1",0x8730aa81u,0xa24c7329u,0x45fa5bebu},
+    {"TER_COBBLE2",0x8730aa82u,0x8e8e480au,0x484f848cu},
+    {"TRN_OLDCONCRETE_SIMPLE",0x032ea50du,0x9d8d9835u,0x3856cdf7u},
+    {"ARC_CAMPUS_PKD_LOT",0x2f8824a9u,0xec7ff051u,0xaf5c6f13u},
+    {"ARC_CAMPUS_PKD_STALLS",0x8747c92du,0x35b0d855u,0x786b8617u},
+    {"TRNS_GRUNGA_LD_GRUNGA_01",0xa11b04fbu,0xed2d0063u,0x2f0252a5u},
+    {"TRNS_ALL_LW_BOARDWALKB_01",0xa6f5cd78u,0x643bba40u,0x986ef142u},
+    {"TRNS_ALL_LZ_BOARDWALKA_01",0x90cb8a5au,0x36e3e4e2u,0x88680b64u},
 }};
 inline constexpr const WorldMapPair* FindWorldMapPair(uint32_t hash) noexcept {
     for (const auto& m:kWorldMapPairs) if (m.diffuse==hash) return &m;
