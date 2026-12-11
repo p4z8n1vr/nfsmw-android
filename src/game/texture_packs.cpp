@@ -8,6 +8,7 @@
 #include "common/options.h"
 #include "common/texture_packs.h"
 #include "sunset_sky.h"
+#include "sunset_car_map_identity.h"
 #include "core/log.h"
 #include "cpu/x86_ops.h"
 #include "gpu/texture.h"
@@ -28,6 +29,7 @@ void TexturePacksFrame(X86Context& ctx) {
     std::unordered_map<uint32_t, texpacks::Bound> bound;
     // TEXTURE PACKS off: none found, and native/vulkan.cpp binds the game's own again at the next draw
     if (!Opt().texture_packs) {
+        sunset::PublishCarMapLookup({});
         texpacks::Publish(std::move(bound));
         return;
     }
@@ -81,6 +83,37 @@ void TexturePacksFrame(X86Context& ctx) {
                  int(sunset::SkyTexturesReady()));
         }
         ctx.eax=saved[0];ctx.ecx=saved[1];ctx.edx=saved[2];ctx.ebx=saved[3];ctx.esi=saved[4];ctx.edi=saved[5];ctx.ebp=saved[6];
+    }
+    // Resolve live guest identities; never publish these as texture replacements.
+    if(const auto* cfg=sunset::Get(); cfg && (cfg->car_map_trace || cfg->car_normal_mode)){
+        sunset::CarMapLookup ids{};
+        static sunset::CarMapLookup last{};
+        static bool first=true;
+        static unsigned logged=0;
+        for(size_t i=0;i<ids.size();++i){
+            const auto& candidate=sunset::kCarMapCandidates[i];
+            const uint32_t hash=sunset::CarTextureNameHash(candidate.name);
+            const uint32_t info=kernel::CallGuest(ctx,kGetTextureInfo,{hash,0,0});
+            uint32_t plat=0;
+            if(info && info<=0xfffffffcu && mem::IsCommitted(info) &&
+               mem::IsCommitted(info+3))plat=kernel::R32(info);
+            gpu::TextureDesc d{};
+            if(plat && plat<=0xffffffdbu && mem::IsCommitted(plat+kPlatD3D) &&
+               mem::IsCommitted(plat+kPlatD3D+0x14) &&
+               gpu::Describe(plat+kPlatD3D,d) && d.data && !d.cube &&
+               d.depth==1 && !d.linear && d.width && d.height &&
+               !gpu::Format(d.format).depth)
+                ids[i]={d.data,d.width,d.height,d.format};
+            if(cfg->car_map_trace && logged<40 && (first || ids[i]!=last[i])){
+                ++logged;
+                LOGR("sunset: car map lookup name=%s hash=%08X normal=%08X data=%08X size=%ux%u format=%02X status=%s",
+                     candidate.name,hash,candidate.normal,ids[i].data,
+                     ids[i].width,ids[i].height,ids[i].format,
+                     ids[i].data?"resolved":"not-loaded");
+            }
+        }
+        first=false; last=ids;
+        sunset::PublishCarMapLookup(ids);
     }
     for (uint32_t hash : hashes) {
         uint32_t info = kernel::CallGuest(ctx, kGetTextureInfo, {hash, 0, 0});

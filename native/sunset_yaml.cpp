@@ -97,6 +97,18 @@ LoadResult Load(const std::filesystem::path& texture_root) {
         // Diagnostics never affect whether a valid SunSet installation loads.
         ec.clear();
         candidate->material_trace=std::filesystem::is_regular_file(root/"material-trace",ec);
+        ec.clear();
+        candidate->car_map_trace=std::filesystem::is_regular_file(root/"car-map-trace",ec);
+        if(candidate->car_map_trace)LOGR("sunset: car map identity trace enabled");
+        ec.clear();
+        if(std::filesystem::is_regular_file(root/"car-normal-off",ec)){
+            candidate->car_normal_mode=0;
+            LOGR("sunset: car normal mapping disabled by marker");
+        } else {
+            ec.clear();
+            if(std::filesystem::is_regular_file(root/"car-normal-probe",ec))
+                candidate->car_normal_mode=2;
+        }
         constexpr const char* probe_markers[]={
             "material-normal-probe","material-specular-probe",
             "material-normal-alpha-probe","material-specular-alpha-probe",

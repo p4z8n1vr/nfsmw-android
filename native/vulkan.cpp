@@ -49,6 +49,9 @@
 #include "sunset_sky.h"
 #include "sunset_fog.h"
 #include "sunset_world_maps.h"
+#include "sunset_car_map_identity.h"
+#include "sunset_car_normal.h"
+#include "sunset_material_resources.h"
 #include <cstddef>
 
 
@@ -90,6 +93,16 @@ struct CarMaterialDrawConstants {
 static_assert(sizeof(sunset::WeatherVector)==16);
 static_assert(offsetof(CarMaterialDrawConstants,specular_scale)==sizeof(FogDrawConstants));
 static_assert(sizeof(CarMaterialDrawConstants)<=kUboRange);
+struct CarNormalDrawConstants {
+    CarMaterialDrawConstants base;
+    sunset::DirectionalParams directional;
+    sunset::CarLightSample energy;
+    sunset::WeatherVector power;
+};
+static_assert(offsetof(CarNormalDrawConstants,directional)==sizeof(CarMaterialDrawConstants));
+static_assert(offsetof(CarNormalDrawConstants,energy)==sizeof(CarMaterialDrawConstants)+sizeof(sunset::DirectionalParams));
+static_assert(offsetof(CarNormalDrawConstants,power)==sizeof(CarMaterialDrawConstants)+sizeof(sunset::DirectionalParams)+sizeof(sunset::CarLightSample));
+static_assert(sizeof(CarNormalDrawConstants)<=kUboRange);
 struct DirectionalDrawConstants {
     FogDrawConstants base;
     sunset::DirectionalParams directional;
@@ -791,6 +804,8 @@ struct DrawTextures {
     bool small = false;  // a stage reads a target smaller than the frame
     // Diagnostic metadata only. Never consulted for texture selection.
     bool material_trace=false;
+    bool car_map_trace=false;
+    unsigned car_normal_mode=0;
     unsigned world_map_probe=0;
     uint32_t material_data[4]={}, material_w[4]={}, material_h[4]={};
     uint32_t material_format[4]={}, material_replacement[4]={};
@@ -1393,7 +1408,7 @@ private:
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky = false,
                            bool weather_fog = false, bool directional = false,
                            bool car_material = false, unsigned world_map_probe = 0);
-    VkImageView BindWorldMapProbe(uint32_t hash);
+    VkImageView BindWorldMapProbe(uint32_t hash, const std::filesystem::path& original = {});
     bool BindStageTextures(const State& s, DrawTextures& stages);
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
@@ -1530,6 +1545,8 @@ private:
     bool last_car_material_ = false;
     bool car_material_disabled_ = false;
     bool world_map_probe_disabled_ = false;
+    bool car_normal_disabled_ = false;
+    bool car_normal_resource_checked_ = false;
     bool directional_disabled_ = false;
     bool weather_fog_disabled_ = false;
     bool weather_fog_logged_ = false;
@@ -3543,7 +3560,9 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
         src = sunset::FogPixelHlsl(std::move(src),pk.final_abcd==0x00010c00u);
         if (directional && !src.empty()) src=sunset::DirectionalPixelHlsl(std::move(src));
         if (car_material && !src.empty()) src=sunset::CarMaterialPixelHlsl(std::move(src));
-        if (world_map_probe && !src.empty()) src=sunset::WorldMapProbePixelHlsl(std::move(src),world_map_probe);
+        if (world_map_probe && !src.empty()) src=world_map_probe>=7
+            ? sunset::CarNormalPixelHlsl(std::move(src),world_map_probe)
+            : sunset::WorldMapProbePixelHlsl(std::move(src),world_map_probe);
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
     }
     sh.ps = Module(src, "main", vkshader::Stage::Pixel, sh.ph);
@@ -3787,11 +3806,11 @@ VkImageView VulkanBackend::BindReplacement(int stage, const TextureDesc& d, uint
 // Auxiliary map is not a guest texture: its destination hash comes from the
 // verified ReTex material pairing, even when the Xbox never loads that name.
 // Reuse the existing async DDS reader, budget, resolution and texture GC.
-VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash) {
+VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash, const std::filesystem::path& original) {
     // A normal guest key is a 32-bit guest data VA plus a valid palette VA.
     // 0xffffffff cannot be a valid palette VA; reserve this high word for
     // diagnostic auxiliary textures.
-    const uint64_t key=0xffffffff00000000ull | hash;
+    const uint64_t key=(original.empty()?0xffffffff00000000ull:0xfffffffe00000000ull) | hash;
     auto it=textures_.find(key);
     if(it!=textures_.end()){
         auto& t=it->second;
@@ -3801,7 +3820,9 @@ VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash) {
     }
     constexpr VkDeviceSize kFrameBudget=24ull<<20;
     if(!rep_cap_ || rep_budget_>=kFrameBudget)return VK_NULL_HANDLE;
-    auto im=Reps().Take(hash,bc_,rep_cap_);
+    // SunSet tread resource is tiny (128x64 BC1); read directly from the
+    // validated private resource directory, never from an overriding pack.
+    auto im=original.empty()?Reps().Take(hash,bc_,rep_cap_):ReadRepImage(original.string(),bc_,rep_cap_);
     if(!im)return VK_NULL_HANDLE;
     Tex tx{};
     tx.replaced=hash;
@@ -3833,8 +3854,8 @@ VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash) {
     g_perf.tex_bytes+=im->bytes;
     ++g_perf.texes;
     tx.frame=presents_+1;
-    LOGR("sunset: world map probe uploaded hash=%08X size=%ux%u levels=%u format=%u",
-         hash,im->w,im->h,tx.levels,unsigned(tx.fmt));
+    LOGR("sunset: %s uploaded hash=%08X size=%ux%u levels=%u format=%u",
+         original.empty()?"world map probe":"car normal map",hash,im->w,im->h,tx.levels,unsigned(tx.fmt));
     auto view=tx.img.view;
     textures_.emplace(key,std::move(tx));
     return view;
@@ -3850,7 +3871,7 @@ VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& 
     stages.levels[stage] = 1;
     TextureDesc d;
     if (!s.textures[size_t(stage)] || !Describe(s.textures[size_t(stage)], d)) return VK_NULL_HANDLE;
-    if(stages.material_trace){
+    if(stages.material_trace || stages.car_map_trace || stages.car_normal_mode){
         stages.material_data[stage]=d.data;
         stages.material_w[stage]=d.width;
         stages.material_h[stage]=d.height;
@@ -4066,6 +4087,12 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     const auto* material_cfg=sunset::Get();
     stages.material_trace=material_cfg && material_cfg->material_trace &&
         s.sunset_car_specular[3]!=0.f && !tagged_sky;
+    stages.car_map_trace=material_cfg && material_cfg->car_map_trace &&
+        game::Opt().texture_packs && s.sunset_car_specular[3]!=0.f && !tagged_sky;
+    if(material_cfg && !tagged_sky && game::Opt().texture_packs &&
+       !car_normal_disabled_ && s.sunset_car_specular[3]==3.f &&
+       sh.vkey==0xF6C536D80BC9BD6Cull)
+        stages.car_normal_mode=material_cfg->car_normal_mode;
     if(material_cfg && !tagged_sky && s.sunset_world_light[3]==1.f &&
        game::Opt().texture_packs && !world_map_probe_disabled_)
         stages.world_map_probe=material_cfg->world_map_probe;
@@ -4252,6 +4279,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     // Keep the already-working directional pipeline as fallback. Select a
     // separate, temporary shader only after the original pipeline exists.
     VkImageView world_map_view=VK_NULL_HANDLE, world_specular_view=VK_NULL_HANDLE;
+    VkImageView car_normal_view=VK_NULL_HANDLE;
     uint32_t world_map_hash=0;
     const sunset::WorldMapPair* world_map_pair=nullptr;
     if(pipe && directional && stages.world_map_probe && s.vs &&
@@ -4303,6 +4331,56 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                     } else {
                         world_map_probe_disabled_=true;
                         LOGE("sunset: world map probe shader/pipeline unavailable; keeping directional world lighting");
+                    }
+                }
+            }
+        }
+    }
+    // Car auxiliary map shares binding 10 with the mutually exclusive world
+    // material variant. All four Xbox texture/sampler stages stay unchanged.
+    if(pipe && car_material && stages.car_normal_mode && material_cfg &&
+       s.sunset_directional[5][3]==1.f && s.sunset_car_energy[0][3]==1.f &&
+       s.sunset_world_specular[3]>0.f && s.viewport.w && s.viewport.h &&
+       pk.tex[0].kind==kTex2D && !pk.tex[0].rect && !pk.tex[0].shadow &&
+       !pk.tex[0].flags && !stages.rt[0]){
+        const sunset::CarMapTextureId id{stages.material_data[0],stages.material_w[0],
+            stages.material_h[0],stages.material_format[0]};
+        if(sunset::VerifiedCarNormal(sunset::SnapshotCarMapLookup(),id)){
+            const auto path=material_cfg->resource_root/"textures"/"1a268b3c.dds";
+            if(!car_normal_resource_checked_){
+                car_normal_resource_checked_=true;
+                const auto& resource=sunset::kNormalResources[1];
+                sunset::DdsHeader h{};
+                std::error_code ec;
+                const auto bytes=std::filesystem::file_size(path,ec);
+                std::ifstream in(path,std::ios::binary);
+                if(resource.hash!=sunset::kVerifiedTreadNormal || ec ||
+                   !in.read(reinterpret_cast<char*>(h.data()),h.size()) ||
+                   !sunset::ValidNormalResource(resource,h,bytes)){
+                    car_normal_disabled_=true;
+                    LOGR("sunset: car normal resource missing or invalid; keeping car material");
+                }
+            }
+            if(!car_normal_disabled_){
+                auto view=BindWorldMapProbe(sunset::kVerifiedTreadNormal,path);
+                if(gpu_failed_)return;
+                if(view){
+                    DrawShaders probe=sh;
+                    const unsigned mode=stages.car_normal_mode==2?8u:7u;
+                    probe.pkey=Hash(&pk,sizeof(pk))^(0x53534341524e3030ull+mode);
+                    EnsurePixelShader(pk,probe,false,true,false,true,mode);
+                    PsoKey probe_key{};
+                    VkPipeline probe_pipe=VK_NULL_HANDLE;
+                    if(probe.ps){
+                        BuildPipelineKey(s,a,probe,probe_key);
+                        probe_pipe=last_pipe_ && !std::memcmp(&probe_key,&last_pso_,sizeof(probe_key))
+                            ?last_pipe_:EnsurePipeline(probe_key,probe.vs,probe.ps);
+                    }
+                    if(probe_pipe){
+                        sh=probe; k=probe_key; pipe=probe_pipe; car_normal_view=view;
+                    } else {
+                        car_normal_disabled_=true;
+                        LOGE("sunset: car normal shader/pipeline unavailable; keeping car material");
                     }
                 }
             }
@@ -4360,7 +4438,15 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         const FogDrawConstants fog{c,sunset::MakeFogUniform(s.sunset_fog,c.fog[0],c.fog[1],tint)};
         if (car_material) {
             const CarMaterialDrawConstants d{fog,s.sunset_car_specular_scale};
-            dc=Constants(&d,sizeof(d));
+            if(car_normal_view){
+                CarNormalDrawConstants mapped{d,s.sunset_directional,s.sunset_car_energy,s.sunset_world_specular};
+                const float scale=float(draw_rt_->w)/size.w;
+                mapped.directional[4]={float(s.viewport.x)*scale,float(s.viewport.y)*scale,
+                    float(s.viewport.w)*scale,float(s.viewport.h)*scale};
+                dc=Constants(&mapped,sizeof(mapped));
+            } else {
+                dc=Constants(&d,sizeof(d));
+            }
         } else if (directional) {
             DirectionalDrawConstants d{fog,s.sunset_directional};
             const float scale=float(draw_rt_->w)/size.w;
@@ -4424,7 +4510,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         samplers[0]=samplers[1]=sky_panorama_sampler_;
     }
     if(world_map_view)stages.view[3]=world_map_view;
-    VkDescriptorSet set = Set(stages.view, samplers,world_specular_view);
+    VkDescriptorSet set = Set(stages.view, samplers,car_normal_view?car_normal_view:world_specular_view);
     if(!set)return;
 
     // the rendering
@@ -4479,6 +4565,55 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             LOGR("sunset: world map probe draw recorded mode=%s name=%s diffuse=%08X map=%08X slot=3 fog=%d",
                  sunset::WorldMapProbeName(stages.world_map_probe),world_map_pair->name,
                  world_map_pair->diffuse,world_map_hash,int(use_fog));
+    }
+    if(car_normal_view){
+        static bool announced[2][2]={};
+        const unsigned mode=stages.car_normal_mode==2?1u:0u;
+        if(!announced[mode][unsigned(use_fog)]){
+            announced[mode][unsigned(use_fog)]=true;
+            LOGR("sunset: car normal draw recorded name=TREAD normal=1A268B3C mode=%s fog=%d power=%.3f",
+                 mode?"normal-rgb":"shading",int(use_fog),double(s.sunset_world_specular[3]));
+        }
+    }
+    // M5B3C1: independent identity audit. No shader, texture or pipeline changes.
+    // The wheel shader need not be the previously verified body shader.
+    if(stages.car_map_trace && sh.prog && s.vs && pk.programmable &&
+       !sub_h && !a.pretransformed && a.topology==Topology::Triangles &&
+       draw_rt_ && draw_ds_ && draw_rt_->gw==guest_w_ && draw_rt_->gh==guest_h_ &&
+       s.rs[kRsZEnable] && SimpleState(s,kMZWriteEnable) &&
+       !SimpleState(s,kMBlendEnable)){
+        const auto ids=sunset::SnapshotCarMapLookup();
+        static std::unordered_set<uint64_t> known,unknown;
+        for(unsigned t=0;t<4;++t){
+            const unsigned mode=(pk.tex_modes>>(5*t))&31u;
+            if(!mode || pk.tex[t].kind!=kTex2D || stages.rt[t] ||
+               !stages.material_data[t])continue;
+            const sunset::CarMapTextureId id{stages.material_data[t],
+                stages.material_w[t],stages.material_h[t],stages.material_format[t]};
+            const int match=sunset::MatchCarMap(ids,id);
+            // Unknown texture records are restricted to the already verified
+            // car body shader, slot 0. Positive candidate matches may be logged
+            // on any eligible opaque draw, including a different wheel shader.
+            if(match==-1 && (!car_lighting || t!=0))continue;
+            const uint32_t identity[]={id.data,id.width,id.height,id.format,t,
+                uint32_t(match+2),pk.tex_modes,pk.final_abcd,pk.final_efg};
+            const uint64_t fp=Hash(identity,sizeof(identity),Hash(&pk,sizeof(pk),sh.vkey));
+            auto& seen=match==-1?unknown:known;
+            if(seen.size()>=(match==-1?32u:64u) || !seen.insert(fp).second)continue;
+            const char* name=match>=0?sunset::kCarMapCandidates[size_t(match)].name:
+                match==-2?"ambiguous":"unknown";
+            const uint32_t normal=match>=0?sunset::kCarMapCandidates[size_t(match)].normal:0;
+            LOGR("sunset: car map draw name=%s normal=%08X fp=%016llX vs=%016llX key=%016llX slot=%u data=%08X size=%ux%u format=%02X modes=%08X final=%08X/%08X count=%u body=%d fog=%d",
+                 name,normal,static_cast<unsigned long long>(fp),
+                 static_cast<unsigned long long>(s.vs->hash),
+                 static_cast<unsigned long long>(sh.vkey),t,id.data,id.width,id.height,
+                 id.format,pk.tex_modes,pk.final_abcd,pk.final_efg,pk.count&255u,
+                 int(car_lighting),int(use_fog));
+            for(unsigned j=0;j<std::min(pk.count&255u,8u);++j)
+                LOGR("sunset: car map combiner fp=%016llX stage=%u rgb=%08X/%08X alpha=%08X/%08X",
+                     static_cast<unsigned long long>(fp),j,
+                     pk.rgb_in[j],pk.rgb_out[j],pk.a_in[j],pk.a_out[j]);
+        }
     }
     // M5B3A: observe actual opaque material bindings after a successful draw.
     // No normal/specular-map classification is inferred from DDS format alone.

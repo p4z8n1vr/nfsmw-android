@@ -42,6 +42,8 @@ struct Config {
     std::vector<WeatherKey> weather_keys;
     size_t light_count = 0;
     bool material_trace = false; // opt-in diagnostic marker; no shading changes
+    bool car_map_trace = false; // opt-in guest texture identity audit
+    unsigned car_normal_mode = 1; // 0 off, 1 shading, 2 raw RGB probe
     unsigned world_map_probe = 5; // 0 off, 1..4 diagnostics, 5 shading, 6 flipped normal Y
 };
 
