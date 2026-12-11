@@ -1,4 +1,6 @@
 #include "sunset_config.h"
+#include "sunset_material_resources.h"
+#include "core/log.h"
 
 #include <yaml-cpp/yaml.h>
 
@@ -92,6 +94,30 @@ LoadResult Load(const std::filesystem::path& texture_root) {
         candidate->meshes = ReadYaml(data / "Meshes.yml");
         candidate->textures = ReadYaml(data / "Textures.yml");
         Validate(*candidate);
+        // Diagnostics never affect whether a valid SunSet installation loads.
+        ec.clear();
+        candidate->material_trace=std::filesystem::is_regular_file(root/"material-trace",ec);
+        if(candidate->material_trace){
+            try {
+                unsigned ready=0;
+                for(const auto& resource:kNormalResources){
+                    const auto file=root/"textures"/resource.file;
+                    std::error_code size_ec;
+                    const auto bytes=std::filesystem::file_size(file,size_ec);
+                    DdsHeader h{};
+                    std::ifstream in(file,std::ios::binary);
+                    const bool valid=!size_ec && in.read(reinterpret_cast<char*>(h.data()),h.size()) &&
+                        ValidNormalResource(resource,h,bytes);
+                    ready+=unsigned(valid);
+                    LOGR("sunset: material resource name=%s hash=%08X size=%ux%u mips=%u fourcc=%08X status=%s",
+                         resource.name,resource.hash,resource.width,resource.height,resource.mips,resource.fourcc,
+                         valid?"ready":"missing-or-invalid");
+                }
+                LOGR("sunset: material resources %u/%zu ready; identity audit only",ready,kNormalResources.size());
+            } catch(const std::exception& e){
+                LOGR("sunset: material resource audit unavailable: %s",e.what());
+            }
+        }
         std::ostringstream info;
         info << "6 YAML documents, " << candidate->weather_keys.size() << " weather keyframes, "
              << candidate->weather_keys.front().clear.size() << " weather parameters, "

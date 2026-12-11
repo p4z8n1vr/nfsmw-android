@@ -782,6 +782,11 @@ struct DrawTextures {
     float wide[4] = {};
     bool blur[4] = {};
     bool small = false;  // a stage reads a target smaller than the frame
+    // Diagnostic metadata only. Never consulted for texture selection.
+    bool material_trace=false;
+    uint32_t material_data[4]={}, material_w[4]={}, material_h[4]={};
+    uint32_t material_format[4]={}, material_replacement[4]={};
+    bool material_dummy[4]={};
 };
 
 struct DrawShaders {
@@ -3758,6 +3763,7 @@ VkImageView VulkanBackend::BindReplacement(int stage, const TextureDesc& d, uint
     Transition(t->img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     stages.fmt[stage] = t->fmt;
     stages.levels[stage] = t->levels;
+    if(stages.material_trace)stages.material_replacement[stage]=hash;
     return t->img.view;
 }
 
@@ -3771,6 +3777,12 @@ VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& 
     stages.levels[stage] = 1;
     TextureDesc d;
     if (!s.textures[size_t(stage)] || !Describe(s.textures[size_t(stage)], d)) return VK_NULL_HANDLE;
+    if(stages.material_trace){
+        stages.material_data[stage]=d.data;
+        stages.material_w[stage]=d.width;
+        stages.material_h[stage]=d.height;
+        stages.material_format[stage]=uint32_t(d.format);
+    }
     const FormatInfo& fi = Format(d.format);
     info.kind = TextureKind(d);
     info.rect = d.linear;
@@ -3871,6 +3883,7 @@ bool VulkanBackend::BindStageTextures(const State& s, DrawTextures& stages) {
     // a stage without a texture reads a black one of its kind
     for (int i = 0; i < 4; i++) {
         if (stages.view[i]) continue;
+        if(stages.material_trace)stages.material_dummy[i]=true;
         uint8_t kind = stages.info[i].kind;
         stages.view[i] = dummy_[kind == kTex3D ? 1 : kind == kTexCube ? 2 : 0].view;
         if (stages.info[i].shadow) stages.info[i].shadow = 0;
@@ -3977,6 +3990,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     EnsureVertexShader(s, a, sh);
 
     DrawTextures stages;
+    const auto* material_cfg=sunset::Get();
+    stages.material_trace=material_cfg && material_cfg->material_trace &&
+        s.sunset_car_specular[3]!=0.f && !tagged_sky;
     if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) {
         if (log_sky) LOGR("sunset: scattering rejected: texture binding or target");
         return;
@@ -4306,6 +4322,55 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         vkCmdDrawIndexed(Cb(), a.index_count, 1, 0, a.base_vertex, 0);
     } else {
         vkCmdDraw(Cb(), a.draw_count, 1, 0, 0);
+    }
+    // M5B3A: observe actual opaque material bindings after a successful draw.
+    // No normal/specular-map classification is inferred from DDS format alone.
+    if(stages.material_trace && sh.prog && s.vs && pk.programmable &&
+       !sub_h && !a.pretransformed && a.topology==Topology::Triangles &&
+       draw_rt_ && draw_ds_ && draw_rt_->gw==guest_w_ && draw_rt_->gh==guest_h_ &&
+       s.rs[kRsZEnable] && SimpleState(s,kMZWriteEnable) &&
+       !SimpleState(s,kMBlendEnable)){
+        const bool world_key=sunset::IsDirectionalWorldKey(sh.vkey);
+        unsigned modes=0;
+        for(unsigned t=0;t<4;++t)modes+=((pk.tex_modes>>(5*t))&31u)!=0;
+        const unsigned bucket=car_lighting?0u:world_key?(modes>1?1u:2u):3u;
+        static constexpr unsigned caps[]={8,12,6,8};
+        static std::array<std::array<uint64_t,12>,4> seen{};
+        static std::array<unsigned,4> used{};
+        auto& n=used[bucket]; auto& keys=seen[bucket];
+        if(n<caps[bucket]){
+            uint32_t bindings[4][5]{};
+            for(unsigned t=0;t<4;++t){
+                bindings[t][0]=stages.material_data[t];
+                bindings[t][1]=stages.material_w[t];
+                bindings[t][2]=stages.material_h[t];
+                bindings[t][3]=stages.material_format[t];
+                bindings[t][4]=stages.material_replacement[t];
+            }
+            const uint64_t fp=Hash(bindings,sizeof(bindings),Hash(&pk,sizeof(pk),sh.vkey));
+            if(std::find(keys.begin(),keys.begin()+n,fp)==keys.begin()+n){
+                keys[n++]=fp;
+                const char* roles[]={"car","world-multi","world-single","other"};
+                LOGR("sunset: material binding role=%s fp=%016llX vs=%016llX key=%016llX modes=%08X final=%08X/%08X count=%u world=%d directional=%d car=%d",
+                     roles[bucket],static_cast<unsigned long long>(fp),
+                     static_cast<unsigned long long>(s.vs->hash),
+                     static_cast<unsigned long long>(sh.vkey),
+                     pk.tex_modes,pk.final_abcd,pk.final_efg,pk.count,
+                     int(weather_fog),int(directional),int(car_material));
+                for(unsigned t=0;t<4;++t){
+                    const unsigned mode=(pk.tex_modes>>(5*t))&31u;
+                    if(!mode && !stages.material_data[t])continue;
+                    LOGR("sunset: material stage fp=%016llX slot=%u mode=%u kind=%u data=%08X size=%ux%u format=%02X replacement=%08X dummy=%d",
+                         static_cast<unsigned long long>(fp),t,mode,unsigned(pk.tex[t].kind),
+                         stages.material_data[t],stages.material_w[t],stages.material_h[t],
+                         stages.material_format[t],stages.material_replacement[t],int(stages.material_dummy[t]));
+                }
+                const unsigned active=std::min(pk.count&255u,8u);
+                for(unsigned t=0;t<active;++t)
+                    LOGR("sunset: material combiner fp=%016llX stage=%u rgb=%08X/%08X alpha=%08X/%08X",
+                         static_cast<unsigned long long>(fp),t,pk.rgb_in[t],pk.rgb_out[t],pk.a_in[t],pk.a_out[t]);
+            }
+        }
     }
     if(weather_fog && car_material){
         static bool material_fog=false,material_clear=false;

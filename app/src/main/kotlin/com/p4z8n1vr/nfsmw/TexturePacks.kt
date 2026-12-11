@@ -152,6 +152,9 @@ internal object TexturePacks {
                     val raw = SunSetResources.stage(files, json, work, log)
                     val count = TexWizardPack.convert(data, files.getValue(binKey), work, log, raw)
                     if (count == 0) throw IOException("TexWizard pack has no usable textures")
+                    // Keep the original mapping names for native material identification.
+                    // This hidden manifest is not an extra texture pack or game asset.
+                    write(File(work, ".texwizard-meta.json"), source.readBytes())
                     write(File(work, INFO), "$name\n\n$count\n$max\n".toByteArray(Charsets.UTF_8))
                     ModInstaller.stopGame(context)
                     // Recover a previous interrupted replacement before publishing a new one.

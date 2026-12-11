@@ -41,6 +41,7 @@ struct Config {
     TimeSettings time{};
     std::vector<WeatherKey> weather_keys;
     size_t light_count = 0;
+    bool material_trace = false; // opt-in diagnostic marker; no shading changes
 };
 
 // Validates the original v1.15.2 schema and prepares typed weather keyframes.
