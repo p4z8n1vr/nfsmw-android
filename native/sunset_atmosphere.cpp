@@ -15,6 +15,7 @@ Atmosphere BuildAtmosphere(const WeatherState& state, bool disable_vanilla_glare
     a.directional_energy=BuildDirectionalEnergy(state);
     a.car_energy=CarLightEnergy(state);
     a.car_light=BuildCarLightTint(a.car_energy,state.clear_noon_car);
+    a.car_specular_scale=BuildCarSpecularScale(a.car_energy,state.clear_noon_car);
     // Neutral multipliers at the stock 1.15.2 clear noon keyframe. FogColor is a proxy for
     // the horizon hue, not an analytic scattering coefficient. Keep the original dome mesh,
     // UVs, texture alpha and vertex lighting until a dedicated atmospheric shader exists.

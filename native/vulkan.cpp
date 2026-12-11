@@ -82,6 +82,13 @@ static_assert(sizeof(sunset::FogUniform)==48);
 static_assert(offsetof(sunset::FogUniform,light)==32);
 static_assert(offsetof(FogDrawConstants,fog)==sizeof(DrawConstants));
 static_assert(sizeof(FogDrawConstants)<=kUboRange);
+struct CarMaterialDrawConstants {
+    FogDrawConstants base;
+    sunset::WeatherVector specular_scale;
+};
+static_assert(sizeof(sunset::WeatherVector)==16);
+static_assert(offsetof(CarMaterialDrawConstants,specular_scale)==sizeof(FogDrawConstants));
+static_assert(sizeof(CarMaterialDrawConstants)<=kUboRange);
 struct DirectionalDrawConstants {
     FogDrawConstants base;
     sunset::DirectionalParams directional;
@@ -952,6 +959,7 @@ constexpr uint64_t kPointsSalt = 0x9017;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
 constexpr uint64_t kSunSetFogSalt = 0x53554E464F473033ull;
 constexpr uint64_t kSunSetDirectionalSalt = 0x53554E4449523031ull;
+constexpr uint64_t kSunSetCarMaterialSalt = 0x53554E4341523031ull;
 // Different source/preload key, independent of continuously changing weather values.
 constexpr uint64_t kSunSetSkySalt = 0x53554E534B344348ull;  // unchanged procedural fallback
 constexpr uint64_t kSunSetPanoramaSalt = 0x53554E534B34444Dull; // 4D1 night calibration v3, rain enabled
@@ -1369,7 +1377,8 @@ private:
     // draws
     void EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh);
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky = false,
-                           bool weather_fog = false, bool directional = false);
+                           bool weather_fog = false, bool directional = false,
+                           bool car_material = false);
     bool BindStageTextures(const State& s, DrawTextures& stages);
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
@@ -1503,6 +1512,8 @@ private:
     bool last_sky_ = false;
     bool last_weather_fog_ = false;
     bool last_directional_ = false;
+    bool last_car_material_ = false;
+    bool car_material_disabled_ = false;
     bool directional_disabled_ = false;
     bool weather_fog_disabled_ = false;
     bool weather_fog_logged_ = false;
@@ -3490,7 +3501,8 @@ void VulkanBackend::EnsureSkyPanoramas() {
 }
 
 void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
-                                      bool sky, bool weather_fog, bool directional) {
+                                      bool sky, bool weather_fog, bool directional,
+                                      bool car_material) {
     if (auto it = shader_src_.find(sh.pkey ^ kPixelKeySalt); it != shader_src_.end()) {
         sh.ph = it->second;
         sh.ps = modules_[sh.ph];
@@ -3509,6 +3521,7 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
     } else if (weather_fog) {
         src = sunset::FogPixelHlsl(std::move(src),pk.final_abcd==0x00010c00u);
         if (directional && !src.empty()) src=sunset::DirectionalPixelHlsl(std::move(src));
+        if (car_material && !src.empty()) src=sunset::CarMaterialPixelHlsl(std::move(src));
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
     }
     sh.ps = Module(src, "main", vkshader::Stage::Pixel, sh.ph);
@@ -4024,6 +4037,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         SimpleState(s,kMZWriteEnable) && a.regs==0x0007 &&
         pk.tex[1].kind==kTexCube &&
         sunset::IsVerifiedCarMaterial(pk.count,pk.final_efg,pk.rgb_in,pk.rgb_out);
+    // Keep the exact 5B2A identity gate. Invalid reference or compile failure
+    // falls back to its existing full-RGB compatibility tint.
+    bool car_material=car_lighting && !car_material_disabled_ &&
+        s.sunset_car_specular_scale[3]==1.f;
     // Only the observed world programs, on the captured player target.
     // Unknown layouts and frames before a valid camera keep M5B1A.
     bool directional=weather_fog && !car_lighting && !directional_disabled_ && sh.prog &&
@@ -4031,15 +4048,24 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         s.sunset_directional[5][3]==1.f &&
         sunset::IsDirectionalWorldKey(sh.vkey);
     if (last_ps_ && last_sky_ == sky && last_weather_fog_==weather_fog &&
-        last_directional_==directional && !std::memcmp(&pk, &last_pk_, sizeof(pk))) {
+        last_directional_==directional && last_car_material_==car_material &&
+        !std::memcmp(&pk, &last_pk_, sizeof(pk))) {
         sh.pkey = last_pkey_;
         sh.ph = last_ph_;
         sh.ps = last_ps_;
     } else {
         const uint64_t salt = sky_panorama_ready_ ? (sky_panorama_rain_ ? kSunSetPanoramaSalt : kSunSetDryPanoramaSalt) : kSunSetSkySalt;
         sh.pkey = Hash(&pk, sizeof(pk)) ^ (sky ? salt :
+            car_material ? kSunSetCarMaterialSalt :
             directional ? kSunSetDirectionalSalt : weather_fog ? kSunSetFogSalt : 0);
-        EnsurePixelShader(pk, sh, sky, weather_fog,directional);
+        EnsurePixelShader(pk, sh, sky, weather_fog,directional,car_material);
+        if (car_material && !sh.ps) {
+            LOGE("sunset: car material shader unavailable; using 5B2A tint");
+            car_material_disabled_=true;
+            car_material=false;
+            sh.pkey=Hash(&pk,sizeof(pk))^kSunSetFogSalt;
+            EnsurePixelShader(pk,sh,false,true);
+        }
         if (directional && !sh.ps) {
             LOGE("sunset: directional shader unavailable; using world lighting proxy");
             directional_disabled_=true;
@@ -4066,6 +4092,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         last_sky_ = sky;
         last_weather_fog_=weather_fog;
         last_directional_=directional;
+        last_car_material_=car_material;
         last_pkey_ = sh.pkey, last_ph_ = sh.ph, last_ps_ = sh.ps;
     }
     if (!sh.vs || !sh.ps) return;
@@ -4089,6 +4116,19 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         BuildPipelineKey(s, a, sh, k);
         pipe = EnsurePipeline(k, sh.vs, sh.ps);
     }
+    if (car_material && !pipe) {
+        LOGE("sunset: car material pipeline unavailable; using 5B2A tint");
+        car_material_disabled_=true;
+        car_material=false;
+        sh.pkey=Hash(&pk,sizeof(pk))^kSunSetFogSalt;
+        EnsurePixelShader(pk,sh,false,true);
+        last_car_material_=false;
+        last_pkey_=sh.pkey; last_ph_=sh.ph; last_ps_=sh.ps;
+        if(sh.ps){
+            BuildPipelineKey(s,a,sh,k);
+            pipe=EnsurePipeline(k,sh.vs,sh.ps);
+        }
+    }
     if (directional && !pipe) {
         LOGE("sunset: directional pipeline unavailable; using world lighting proxy");
         directional_disabled_=true;
@@ -4110,6 +4150,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         EnsurePixelShader(pk,sh);
         last_weather_fog_=false;
         last_directional_=false;
+        last_car_material_=false;
         last_sky_=false;
         last_pkey_=sh.pkey; last_ph_=sh.ph; last_ps_=sh.ps;
         if (!sh.ps) return;
@@ -4166,7 +4207,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     } else if (weather_fog) {
         const auto& tint=car_lighting?s.sunset_car_light:s.sunset_world_light;
         const FogDrawConstants fog{c,sunset::MakeFogUniform(s.sunset_fog,c.fog[0],c.fog[1],tint)};
-        if (directional) {
+        if (car_material) {
+            const CarMaterialDrawConstants d{fog,s.sunset_car_specular_scale};
+            dc=Constants(&d,sizeof(d));
+        } else if (directional) {
             DirectionalDrawConstants d{fog,s.sunset_directional};
             const float scale=float(draw_rt_->w)/size.w;
             d.directional[4]={float(s.viewport.x)*scale,float(s.viewport.y)*scale,
@@ -4262,6 +4306,19 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         vkCmdDrawIndexed(Cb(), a.index_count, 1, 0, a.base_vertex, 0);
     } else {
         vkCmdDraw(Cb(), a.draw_count, 1, 0, 0);
+    }
+    if(weather_fog && car_material){
+        static bool material_fog=false,material_clear=false;
+        bool& announced=use_fog?material_fog:material_clear;
+        if(!announced){
+            announced=true;
+            const auto& body=s.sunset_car_light;
+            const auto& spec=s.sunset_car_specular_scale;
+            LOGR("sunset: car material shading draw recorded mode=%s key=%016llX body=%.3f/%.3f/%.3f vertex_specular=%.3f/%.3f/%.3f env=original",
+                 use_fog?"fog":"no-fog",static_cast<unsigned long long>(sh.vkey),
+                 double(body[0]),double(body[1]),double(body[2]),
+                 double(spec[0]),double(spec[1]),double(spec[2]));
+        }
     }
     if(weather_fog && car_lighting){
         static bool car_fog=false,car_clear=false;

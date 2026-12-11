@@ -201,6 +201,7 @@ struct State {
     // Captured with a live SunSet atmosphere; only verified car draws consume the tint.
     std::array<float,4> sunset_car_light{1.f,1.f,1.f,0.f};
     std::array<float,4> sunset_car_specular{}; // w: 0 inactive, 1 car, 2 connection, 3 other atmosphere
+    std::array<float,4> sunset_car_specular_scale{1.f,1.f,1.f,0.f};
 };
 
 }  // namespace gpu

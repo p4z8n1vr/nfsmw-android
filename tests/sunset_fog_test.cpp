@@ -152,5 +152,41 @@ int main(){
         assert(!IsVerifiedCarMaterial(3,0x00001c00u,car_in,car_out));
         car_out[i]^=1u;
     }
-    std::cout<<"PASS: world lighting, fog/no-fog SDK HLSL variants, alpha preservation, fallback\n";
+    const auto ref=car.clear_noon_car;
+    assert(BuildCarSpecularScale(ref,ref)==(WeatherVector{1,1,1,1}));
+    auto sample=ref; sample[2]={0,.25f,.5f,0};
+    assert(BuildCarSpecularScale(sample,ref)==(WeatherVector{0,.25f,.5f,1}));
+    sample[2][0]=NAN;
+    assert(BuildCarSpecularScale(sample,ref)[3]==0.f);
+    auto badref=ref; badref[2][1]=0;
+    assert(BuildCarSpecularScale(ref,badref)[3]==0.f);
+    // Run the actual SDK generator, not hand-authored HLSL.
+    gpu::PixelKey car_key{};
+    car_key.programmable=1;
+    car_key.count=3;
+    car_key.tex_modes=0x00021061u;
+    car_key.tex[0].kind=gpu::kTex2D;
+    car_key.tex[1].kind=gpu::kTexCube;
+    car_key.tex[2].kind=gpu::kTex2D;
+    car_key.final_efg=0x00001c00u;
+    for(size_t j=0;j<3;++j){
+        car_key.rgb_in[j]=car_in[j]; car_key.rgb_out[j]=car_out[j];
+    }
+    for(bool no_fog:{false,true}){
+        car_key.final_abcd=no_fog?0x00010c00u:0x13010c00u;
+        const auto original=FogPixelHlsl(gpu::PixelHlsl(car_key),no_fog);
+        assert(!original.empty());
+        auto material=CarMaterialPixelHlsl(original);
+        assert(!material.empty());
+        assert(material.find("float4 sunset_car_specular_scale;")!=std::string::npos);
+        assert(material.find("max(v1.rgb, 0) * max(r0.aaa, 0) * sunset_car_specular_scale.rgb")!=std::string::npos);
+        assert(material.find("max(r0.rgb,0)*sunset_world_light.rgb")==std::string::npos);
+        const auto env="(max(r0.aaa, 0) * max(r1.rgb, 0))";
+        assert(original.find(env)!=std::string::npos&&material.find(env)!=std::string::npos);
+        assert(material.find("alphatest(outc.a);")!=std::string::npos);
+        assert(material.find("outc.a = max(r0.a, 0);")!=std::string::npos);
+        assert(CarMaterialPixelHlsl(material).empty());
+    }
+    assert(CarMaterialPixelHlsl(generated_fog).empty());
+    std::cout<<"PASS: world and car material lighting, fog/no-fog SDK HLSL variants, alpha preservation, fallback\n";
 }

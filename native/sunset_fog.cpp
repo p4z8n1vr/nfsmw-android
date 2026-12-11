@@ -51,6 +51,19 @@ WorldLightTint BuildCarLightTint(const CarLightSample& now,const CarLightSample&
     result[3]=1.f;
     return result;
 }
+WeatherVector BuildCarSpecularScale(const CarLightSample& now,const CarLightSample& noon) noexcept {
+    constexpr WeatherVector invalid{1.f,1.f,1.f,0.f};
+    if(now[0][3]!=1.f||noon[0][3]!=1.f)return invalid;
+    WeatherVector result=invalid;
+    for(size_t i=0;i<3;++i){
+        const float value=now[2][i],reference=noon[2][i];
+        if(!std::isfinite(value)||value<0.f||!std::isfinite(reference)||reference<=.0001f)
+            return invalid;
+        result[i]=std::clamp(value/reference,0.f,8.f);
+    }
+    result[3]=1.f;
+    return result;
+}
 bool IsCarLightingKey(uint64_t vertex_hash,uint64_t vertex_key,uint32_t tex_modes) noexcept {
     // Observed 32-byte position/UV/float3 reflective layout. The fingerprint
     // alone does not establish identity: the verified combiner and pass are required.
@@ -161,6 +174,23 @@ std::string FogPixelHlsl(std::string s, bool no_fog) {
     outc.rgb = lerp(litWorld,max(pc[16].rgb,0),amount);
 )HLSL";
     if(!ReplaceOne(s,old,replacement))return {};
+    return s;
+}
+std::string CarMaterialPixelHlsl(std::string s) {
+    // Only call for the identity-probed RGB combiner sequence. Stage 0:
+    // r0=t0*v0, r1=t1*t2. Stage 1 adds vertex specular v1*r0.a to r0.
+    // Stage 2 adds r1*r0.a (environment). Preserve the stage clamps,
+    // alpha combiners, cubemap fetch and fog composition.
+    if(!ReplaceOne(s,"    float4 sunset_world_light;\n",
+        "    float4 sunset_world_light;\n    float4 sunset_car_specular_scale;\n"))return {};
+    constexpr const char* stage1=
+        "float3 msc = clamp((float3)((max(r0.rgb, 0) * (1 - saturate(float4(0,0,0,0).rgb))) + (max(v1.rgb, 0) * max(r0.aaa, 0))), -1, 1);\n";
+    constexpr const char* stage1_lit=
+        "float3 msc = clamp((float3)((max(r0.rgb, 0) * (1 - saturate(float4(0,0,0,0).rgb)) * sunset_world_light.rgb) + (max(v1.rgb, 0) * max(r0.aaa, 0) * sunset_car_specular_scale.rgb)), -1, 1);\n";
+    if(!ReplaceOne(s,stage1,stage1_lit))return {};
+    // Remove the old post-combiner whole-material tint, now applied only
+    // to the body term. Do not tint the environment term a second time.
+    if(!ReplaceOne(s,"max(r0.rgb,0)*sunset_world_light.rgb","max(r0.rgb,0)"))return {};
     return s;
 }
 std::string DirectionalPixelHlsl(std::string s) {

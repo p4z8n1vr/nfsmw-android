@@ -10,6 +10,9 @@ using WorldLightTint = std::array<float,4>;
 WorldLightTint BuildWorldLightTint(const WeatherState& weather) noexcept;
 // Already-shaded RGB compatibility only. Do not fold specular into this tint.
 WorldLightTint BuildCarLightTint(const CarLightSample& now,const CarLightSample& noon) noexcept;
+// RGB scale of existing vertex specular, w=valid. Zero is a valid scale.
+WeatherVector BuildCarSpecularScale(const CarLightSample& now,const CarLightSample& noon) noexcept;
+std::string CarMaterialPixelHlsl(std::string source);
 bool IsCarLightingKey(uint64_t vertex_hash,uint64_t vertex_key,uint32_t tex_modes) noexcept;
 // Exact opaque material verified by the on-device identity probe.
 bool IsVerifiedCarMaterial(uint32_t count,uint32_t final_efg,
