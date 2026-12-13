@@ -45,6 +45,8 @@ struct Config {
     bool car_map_trace = false; // opt-in guest texture identity audit
     unsigned car_normal_mode = 1; // 0 off, 1 shading, 2 raw RGB probe
     unsigned world_map_probe = 5; // 0 off, 1..4 diagnostics, 5 shading, 6 flipped normal Y
+    bool wet_materials = true;
+    bool wet_car_raindrops = false; // experimental UV/material association
 };
 
 // Validates the original v1.15.2 schema and prepares typed weather keyframes.

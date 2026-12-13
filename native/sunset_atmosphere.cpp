@@ -1,4 +1,5 @@
 #include "sunset_atmosphere.h"
+#include "sunset_wet_material.h"
 #include <algorithm>
 #include <cmath>
 
@@ -14,6 +15,8 @@ Atmosphere BuildAtmosphere(const WeatherState& state, bool disable_vanilla_glare
     a.world_light=BuildWorldLightTint(state);
     a.directional_energy=BuildDirectionalEnergy(state);
     a.world_specular=WorldSpecularEnergy(state);
+    a.wet_surface=WetSurfaceParams(state);
+    a.water_specular=WaterSpecularParams(state);
     a.car_energy=CarLightEnergy(state);
     a.car_light=BuildCarLightTint(a.car_energy,state.clear_noon_car);
     a.car_specular_scale=BuildCarSpecularScale(a.car_energy,state.clear_noon_car);

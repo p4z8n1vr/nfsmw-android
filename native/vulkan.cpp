@@ -52,6 +52,7 @@
 #include "sunset_car_map_identity.h"
 #include "sunset_car_normal.h"
 #include "sunset_material_resources.h"
+#include "sunset_wet_material.h"
 #include <cstddef>
 
 
@@ -116,6 +117,16 @@ struct WorldMaterialDrawConstants {
 };
 static_assert(offsetof(WorldMaterialDrawConstants,specular)==sizeof(DirectionalDrawConstants));
 static_assert(sizeof(WorldMaterialDrawConstants)<=kUboRange);
+template<class Base> struct WetDrawConstants {
+    Base base;
+    sunset::WeatherVector wet,water;
+};
+static_assert(sizeof(WetDrawConstants<WorldMaterialDrawConstants>)<=kUboRange);
+static_assert(sizeof(WetDrawConstants<CarNormalDrawConstants>)<=kUboRange);
+static_assert(sizeof(WetDrawConstants<DrawConstants>)<=kUboRange);
+static_assert(offsetof(WetDrawConstants<DrawConstants>,wet)==sizeof(DrawConstants));
+static_assert(offsetof(WetDrawConstants<CarNormalDrawConstants>,wet)==sizeof(CarNormalDrawConstants));
+static_assert(offsetof(WetDrawConstants<WorldMaterialDrawConstants>,wet)==sizeof(WorldMaterialDrawConstants));
 
 // perf diagnostic: nanoseconds since t, for g_perf
 uint64_t SinceNs(std::chrono::steady_clock::time_point t) {
@@ -798,6 +809,7 @@ struct DrawTextures {
     VkFormat fmt[4] = {};
     uint32_t levels[4] = {1, 1, 1, 1};
     bool rt[4] = {};
+    bool road_reflection[4] = {};
     float k[4] = {1, 1, 1, 1};
     float wide[4] = {};
     bool blur[4] = {};
@@ -1546,6 +1558,7 @@ private:
     bool car_material_disabled_ = false;
     bool world_map_probe_disabled_ = false;
     bool car_normal_disabled_ = false;
+    bool wet_road_disabled_ = false, wet_car_disabled_ = false, wet_reflection_disabled_ = false;
     std::array<uint8_t,7> car_normal_resource_status_{}; // 0 unchecked, 1 valid, 2 invalid
     bool directional_disabled_ = false;
     bool weather_fog_disabled_ = false;
@@ -3560,10 +3573,19 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
         src = sunset::FogPixelHlsl(std::move(src),pk.final_abcd==0x00010c00u);
         if (directional && !src.empty()) src=sunset::DirectionalPixelHlsl(std::move(src));
         if (car_material && !src.empty()) src=sunset::CarMaterialPixelHlsl(std::move(src));
-        if (world_map_probe && !src.empty()) src=world_map_probe>=7
-            ? sunset::CarNormalPixelHlsl(std::move(src),world_map_probe)
-            : sunset::WorldMapProbePixelHlsl(std::move(src),world_map_probe);
+        if (world_map_probe && !src.empty()) {
+            const unsigned mode=world_map_probe;
+            if(mode==10 || mode==11)
+                src=sunset::WetWorldPixelHlsl(sunset::WorldMapProbePixelHlsl(std::move(src),mode-5));
+            else if(mode>=12 && mode<=14)
+                src=sunset::WetCarPixelHlsl(sunset::CarNormalPixelHlsl(std::move(src),mode==13?9u:7u),mode==14);
+            else if(mode>=7)src=sunset::CarNormalPixelHlsl(std::move(src),mode);
+            else src=sunset::WorldMapProbePixelHlsl(std::move(src),mode);
+        }
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
+    } else if(world_map_probe==15 || world_map_probe==16){
+        src=sunset::WetReflectionPixelHlsl(std::move(src),world_map_probe==16);
+        if(src.empty()){sh.ps=VK_NULL_HANDLE;return;}
     }
     sh.ps = Module(src, "main", vkshader::Stage::Pixel, sh.ph);
     shader_src_[key] = sh.ph;
@@ -3581,6 +3603,8 @@ VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const Te
     if (&t == draw_ds_) return VK_NULL_HANDLE;
     bool feedback = &t == draw_rt_;
     stages.rt[stage] = true;
+    stages.road_reflection[stage]=!t.depth && !feedback && t.writes &&
+        d.data && d.data==game::g_road_reflection.load();
     if (!t.depth && LatchCpuWrite(t)) {
         Surface su;
         su.header = s.textures[size_t(stage)];
@@ -4281,6 +4305,11 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     VkImageView world_map_view=VK_NULL_HANDLE, world_specular_view=VK_NULL_HANDLE;
     VkImageView car_normal_view=VK_NULL_HANDLE;
     unsigned car_shading_mode=0;
+    bool wet_world=false, wet_car=false, wet_reflection=false;
+    const bool wet_enabled=material_cfg && material_cfg->wet_materials &&
+        game::Opt().texture_packs && s.sunset_wet_surface[3]==1.f;
+    const bool wet_active=wet_enabled && s.sunset_wet_surface[0]>0.f &&
+        s.sunset_water_specular[3]>0.f;
     uint32_t car_normal_hash=0;
     uint32_t world_map_hash=0;
     const sunset::WorldMapPair* world_map_pair=nullptr;
@@ -4393,6 +4422,96 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             }
         }
     }
+    // M6: only replace an already working pipeline. Wet variants have new
+    // cache keys and identical guest depth, blend, alpha and texture bindings.
+    const auto select_wet=[&](unsigned mode,bool fog,bool dir,bool car){
+        DrawShaders next=sh;
+        next.pkey=Hash(&pk,sizeof(pk))^(0x5353574554303031ull+mode);
+        EnsurePixelShader(pk,next,false,fog,dir,car,mode);
+        if(!next.ps)return false;
+        PsoKey nk{};
+        BuildPipelineKey(s,a,next,nk);
+        const VkPipeline np=last_pipe_ && !std::memcmp(&nk,&last_pso_,sizeof(nk))
+            ?last_pipe_:EnsurePipeline(nk,next.vs,next.ps);
+        if(!np)return false;
+        sh=next; k=nk; pipe=np;
+        return true;
+    };
+    if(pipe && wet_active && !wet_road_disabled_ && world_specular_view &&
+       world_map_pair && stages.world_map_probe>=5 &&
+       sunset::WetRoadMaterial(world_map_pair->name)){
+        wet_world=select_wet(stages.world_map_probe+5,true,true,false);
+        if(!wet_world){
+            wet_road_disabled_=true;
+            LOGE("sunset: wet road shader unavailable; keeping dry material");
+        }
+    }
+    if(pipe && wet_active && !wet_car_disabled_ &&
+       (car_shading_mode==7 || car_shading_mode==9)){
+        unsigned mode=car_shading_mode==7?12u:13u;
+        VkImageView drops=VK_NULL_HANDLE;
+        // Unknown opaque surfaces have no material-specific normal. Reuse the
+        // original rain resource only on this compatible path and during rain.
+        if(mode==13 && material_cfg->wet_car_raindrops && s.sunset_wet_surface[1]>0.f){
+            const auto& resource=sunset::kNormalResources[3];
+            const auto path=material_cfg->resource_root/"textures"/resource.file;
+            auto& status=car_normal_resource_status_[3];
+            if(!status){
+                sunset::DdsHeader h{};
+                std::error_code ec;
+                const auto bytes=std::filesystem::file_size(path,ec);
+                std::ifstream in(path,std::ios::binary);
+                status=!ec && in.read(reinterpret_cast<char*>(h.data()),h.size()) &&
+                    sunset::ValidNormalResource(resource,h,bytes)?1:2;
+                if(status==2)LOGR("sunset: car raindrop resource invalid; using wet geometry");
+            }
+            if(status==1)drops=BindWorldMapProbe(resource.hash,path);
+            if(gpu_failed_)return;
+            if(drops)mode=14;
+        }
+        wet_car=select_wet(mode,true,false,true);
+        if(wet_car){
+            if(mode==14){
+                car_normal_view=drops;
+                car_normal_hash=sunset::kNormalResources[3].hash;
+            }
+            car_shading_mode=mode;
+        } else {
+            wet_car_disabled_=true;
+            LOGE("sunset: wet car shader unavailable; keeping dry material");
+        }
+    }
+    // The existing planar reflection target may be sampled by a separate
+    // overlay. Gate the exact target, main frame and safe blend equations.
+    // Never reduce opaque RGB or a multiply blend.
+    if(pipe && wet_enabled && !wet_reflection_disabled_ && game::Opt().road_reflections &&
+       !sky && !weather_fog && !sub_h && draw_rt_ && draw_ds_ &&
+       draw_rt_->gw==guest_w_ && draw_rt_->gh==guest_h_ &&
+       !a.pretransformed && a.topology==Topology::Triangles && pk.programmable &&
+       s.rs[kRsZEnable] && SimpleState(s,kMBlendEnable) &&
+       BlendOp(SimpleState(s,kMBlendOp))==VK_BLEND_OP_ADD){
+        bool road=false;
+        for(unsigned j=0;j<4;++j)
+            road|=stages.road_reflection[j] && ((pk.tex_modes>>(5*j))&31u);
+        if(road){
+            const uint32_t src=SimpleState(s,kMSrcBlend),dst=SimpleState(s,kMDestBlend);
+            const unsigned mode=src==1 && dst==1?15u:
+                src==0x302 && (dst==0x303 || dst==1)?16u:0u;
+            if(mode){
+                wet_reflection=select_wet(mode,false,false,false);
+                if(!wet_reflection){
+                    wet_reflection_disabled_=true;
+                    LOGE("sunset: wet road reflection shader unavailable; keeping guest reflection");
+                }
+            } else {
+                static bool logged=false;
+                if(!logged){
+                    logged=true;
+                    LOGR("sunset: road reflection blend unclassified src=%X dst=%X",src,dst);
+                }
+            }
+        }
+    }
     last_pso_ = k;
     last_pipe_ = pipe;
     if (!pipe) return;
@@ -4450,7 +4569,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                 const float scale=float(draw_rt_->w)/size.w;
                 mapped.directional[4]={float(s.viewport.x)*scale,float(s.viewport.y)*scale,
                     float(s.viewport.w)*scale,float(s.viewport.h)*scale};
-                dc=Constants(&mapped,sizeof(mapped));
+                if(wet_car){
+                    const WetDrawConstants<CarNormalDrawConstants> w{mapped,s.sunset_wet_surface,s.sunset_water_specular};
+                    dc=Constants(&w,sizeof(w));
+                } else dc=Constants(&mapped,sizeof(mapped));
             } else {
                 dc=Constants(&d,sizeof(d));
             }
@@ -4461,7 +4583,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                               float(s.viewport.w)*scale,float(s.viewport.h)*scale};
             if(world_specular_view){
                 const WorldMaterialDrawConstants material{d,s.sunset_world_specular};
-                dc=Constants(&material,sizeof(material));
+                if(wet_world){
+                    const WetDrawConstants<WorldMaterialDrawConstants> w{material,s.sunset_wet_surface,s.sunset_water_specular};
+                    dc=Constants(&w,sizeof(w));
+                } else dc=Constants(&material,sizeof(material));
             } else {
                 dc=Constants(&d,sizeof(d));
             }
@@ -4481,6 +4606,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             LOGR("sunset: weather fog ready; mode=vertex-proxy start=%.1f end=%.1f power=%.3f exponent=%.3f reference=%.1f..%.1f provisional=%d guest=%.1f..%.1f",
                  double(p[0]),double(p[1]),double(p[2]),double(p[3]),double(r[0]),double(r[1]),int(r[2]),double(c.fog[0]),double(c.fog[1]));
         }
+    } else if(wet_reflection){
+        const WetDrawConstants<DrawConstants> w{c,s.sunset_wet_surface,s.sunset_water_specular};
+        dc=Constants(&w,sizeof(w));
     } else {
         dc = Constants(&c, sizeof(c));
     }
@@ -4573,6 +4701,17 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                  sunset::WorldMapProbeName(stages.world_map_probe),world_map_pair->name,
                  world_map_pair->diffuse,world_map_hash,int(use_fog));
     }
+    if(wet_world || wet_car || wet_reflection){
+        static bool shown[4]={};
+        const unsigned type=wet_world?0u:wet_reflection?1u:car_shading_mode==14?3u:2u;
+        if(!shown[type]){
+            shown[type]=true;
+            const char* names[]={"road-material","road-reflection","car-wet","car-raindrops"};
+            LOGR("sunset: wet draw recorded type=%s wet=%.3f rain=%.3f mask=%.3f water_power=%.3f",
+                 names[type],double(s.sunset_wet_surface[0]),double(s.sunset_wet_surface[1]),
+                 double(s.sunset_wet_surface[2]),double(s.sunset_water_specular[3]));
+        }
+    }
     if(car_shading_mode){
         static std::unordered_set<uint64_t> announced;
         const uint64_t identity=(uint64_t(car_normal_hash)<<8) |
@@ -4582,8 +4721,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             for(const auto& candidate:sunset::kCarMapCandidates)
                 if(car_normal_hash && candidate.normal==car_normal_hash)name=candidate.name;
             LOGR("sunset: car surface shading draw recorded name=%s normal=%08X mode=%s fog=%d power=%.3f",
-                 name,car_normal_hash,car_shading_mode==9?"geometric":
-                 car_shading_mode==8?"normal-rgb":"normal-map",
+                 name,car_normal_hash,(car_shading_mode==9 || car_shading_mode==13)?"geometric":
+                 car_shading_mode==8?"normal-rgb":car_shading_mode==14?"rain-normal":"normal-map",
                  int(use_fog),double(s.sunset_world_specular[3]));
         }
     }

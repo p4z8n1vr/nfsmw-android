@@ -99,6 +99,11 @@ LoadResult Load(const std::filesystem::path& texture_root) {
         candidate->material_trace=std::filesystem::is_regular_file(root/"material-trace",ec);
         ec.clear();
         candidate->car_map_trace=std::filesystem::is_regular_file(root/"car-map-trace",ec);
+        ec.clear();
+        candidate->wet_materials=!std::filesystem::is_regular_file(root/"wetness-off",ec);
+        if(!candidate->wet_materials)LOGR("sunset: wet materials disabled by marker");
+        ec.clear();
+        candidate->wet_car_raindrops=std::filesystem::is_regular_file(root/"wet-car-raindrops",ec);
         if(candidate->car_map_trace)LOGR("sunset: car map identity trace enabled");
         ec.clear();
         if(std::filesystem::is_regular_file(root/"car-normal-off",ec)){
