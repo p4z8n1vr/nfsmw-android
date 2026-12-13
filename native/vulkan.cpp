@@ -1546,7 +1546,7 @@ private:
     bool car_material_disabled_ = false;
     bool world_map_probe_disabled_ = false;
     bool car_normal_disabled_ = false;
-    bool car_normal_resource_checked_ = false;
+    std::array<uint8_t,7> car_normal_resource_status_{}; // 0 unchecked, 1 valid, 2 invalid
     bool directional_disabled_ = false;
     bool weather_fog_disabled_ = false;
     bool weather_fog_logged_ = false;
@@ -4280,6 +4280,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     // separate, temporary shader only after the original pipeline exists.
     VkImageView world_map_view=VK_NULL_HANDLE, world_specular_view=VK_NULL_HANDLE;
     VkImageView car_normal_view=VK_NULL_HANDLE;
+    unsigned car_shading_mode=0;
+    uint32_t car_normal_hash=0;
     uint32_t world_map_hash=0;
     const sunset::WorldMapPair* world_map_pair=nullptr;
     if(pipe && directional && stages.world_map_probe && s.vs &&
@@ -4345,44 +4347,49 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
        !pk.tex[0].flags && !stages.rt[0]){
         const sunset::CarMapTextureId id{stages.material_data[0],stages.material_w[0],
             stages.material_h[0],stages.material_format[0]};
-        if(sunset::VerifiedCarNormal(sunset::SnapshotCarMapLookup(),id)){
-            const auto path=material_cfg->resource_root/"textures"/"1a268b3c.dds";
-            if(!car_normal_resource_checked_){
-                car_normal_resource_checked_=true;
-                const auto& resource=sunset::kNormalResources[1];
-                sunset::DdsHeader h{};
-                std::error_code ec;
-                const auto bytes=std::filesystem::file_size(path,ec);
-                std::ifstream in(path,std::ios::binary);
-                if(resource.hash!=sunset::kVerifiedTreadNormal || ec ||
-                   !in.read(reinterpret_cast<char*>(h.data()),h.size()) ||
-                   !sunset::ValidNormalResource(resource,h,bytes)){
-                    car_normal_disabled_=true;
-                    LOGR("sunset: car normal resource missing or invalid; keeping car material");
+        const uint32_t normal=sunset::VerifiedCarNormal(sunset::SnapshotCarMapLookup(),id);
+        VkImageView view=VK_NULL_HANDLE;
+        if(normal){
+            for(size_t n=0;n<sunset::kNormalResources.size();++n){
+                const auto& resource=sunset::kNormalResources[n];
+                if(resource.hash!=normal)continue;
+                const auto path=material_cfg->resource_root/"textures"/resource.file;
+                auto& status=car_normal_resource_status_[n];
+                if(!status){
+                    sunset::DdsHeader h{};
+                    std::error_code ec;
+                    const auto bytes=std::filesystem::file_size(path,ec);
+                    std::ifstream in(path,std::ios::binary);
+                    status=!ec && in.read(reinterpret_cast<char*>(h.data()),h.size()) &&
+                        sunset::ValidNormalResource(resource,h,bytes)?1:2;
+                    if(status==2)
+                        LOGR("sunset: car normal resource invalid hash=%08X; using geometry",normal);
                 }
-            }
-            if(!car_normal_disabled_){
-                auto view=BindWorldMapProbe(sunset::kVerifiedTreadNormal,path);
+                if(status==1)view=BindWorldMapProbe(normal,path);
                 if(gpu_failed_)return;
-                if(view){
-                    DrawShaders probe=sh;
-                    const unsigned mode=stages.car_normal_mode==2?8u:7u;
-                    probe.pkey=Hash(&pk,sizeof(pk))^(0x53534341524e3030ull+mode);
-                    EnsurePixelShader(pk,probe,false,true,false,true,mode);
-                    PsoKey probe_key{};
-                    VkPipeline probe_pipe=VK_NULL_HANDLE;
-                    if(probe.ps){
-                        BuildPipelineKey(s,a,probe,probe_key);
-                        probe_pipe=last_pipe_ && !std::memcmp(&probe_key,&last_pso_,sizeof(probe_key))
-                            ?last_pipe_:EnsurePipeline(probe_key,probe.vs,probe.ps);
-                    }
-                    if(probe_pipe){
-                        sh=probe; k=probe_key; pipe=probe_pipe; car_normal_view=view;
-                    } else {
-                        car_normal_disabled_=true;
-                        LOGE("sunset: car normal shader/pipeline unavailable; keeping car material");
-                    }
-                }
+                break;
+            }
+        }
+        // Probe only real maps. Default shading applies to every eligible
+        // opaque car draw, even if it has no matching original normal map.
+        const unsigned mode=stages.car_normal_mode==2?(view?8u:0u):(view?7u:9u);
+        if(mode){
+            DrawShaders probe=sh;
+            probe.pkey=Hash(&pk,sizeof(pk))^(0x53534341524e3130ull+mode);
+            EnsurePixelShader(pk,probe,false,true,false,true,mode);
+            PsoKey probe_key{};
+            VkPipeline probe_pipe=VK_NULL_HANDLE;
+            if(probe.ps){
+                BuildPipelineKey(s,a,probe,probe_key);
+                probe_pipe=last_pipe_ && !std::memcmp(&probe_key,&last_pso_,sizeof(probe_key))
+                    ?last_pipe_:EnsurePipeline(probe_key,probe.vs,probe.ps);
+            }
+            if(probe_pipe){
+                sh=probe; k=probe_key; pipe=probe_pipe; car_normal_view=view;
+                car_shading_mode=mode; car_normal_hash=view?normal:0u;
+            } else {
+                car_normal_disabled_=true;
+                LOGE("sunset: car shading shader/pipeline unavailable; keeping car material");
             }
         }
     }
@@ -4438,7 +4445,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         const FogDrawConstants fog{c,sunset::MakeFogUniform(s.sunset_fog,c.fog[0],c.fog[1],tint)};
         if (car_material) {
             const CarMaterialDrawConstants d{fog,s.sunset_car_specular_scale};
-            if(car_normal_view){
+            if(car_shading_mode){
                 CarNormalDrawConstants mapped{d,s.sunset_directional,s.sunset_car_energy,s.sunset_world_specular};
                 const float scale=float(draw_rt_->w)/size.w;
                 mapped.directional[4]={float(s.viewport.x)*scale,float(s.viewport.y)*scale,
@@ -4566,13 +4573,18 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                  sunset::WorldMapProbeName(stages.world_map_probe),world_map_pair->name,
                  world_map_pair->diffuse,world_map_hash,int(use_fog));
     }
-    if(car_normal_view){
-        static bool announced[2][2]={};
-        const unsigned mode=stages.car_normal_mode==2?1u:0u;
-        if(!announced[mode][unsigned(use_fog)]){
-            announced[mode][unsigned(use_fog)]=true;
-            LOGR("sunset: car normal draw recorded name=TREAD normal=1A268B3C mode=%s fog=%d power=%.3f",
-                 mode?"normal-rgb":"shading",int(use_fog),double(s.sunset_world_specular[3]));
+    if(car_shading_mode){
+        static std::unordered_set<uint64_t> announced;
+        const uint64_t identity=(uint64_t(car_normal_hash)<<8) |
+            (uint64_t(car_shading_mode)<<1) | unsigned(use_fog);
+        if(announced.insert(identity).second){
+            const char* name="geometry";
+            for(const auto& candidate:sunset::kCarMapCandidates)
+                if(car_normal_hash && candidate.normal==car_normal_hash)name=candidate.name;
+            LOGR("sunset: car surface shading draw recorded name=%s normal=%08X mode=%s fog=%d power=%.3f",
+                 name,car_normal_hash,car_shading_mode==9?"geometric":
+                 car_shading_mode==8?"normal-rgb":"normal-map",
+                 int(use_fog),double(s.sunset_world_specular[3]));
         }
     }
     // M5B3C1: independent identity audit. No shader, texture or pipeline changes.

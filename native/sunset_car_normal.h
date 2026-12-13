@@ -4,19 +4,18 @@
 #include <string_view>
 
 namespace sunset {
-// Only TREAD was positively identified on the verified opaque vehicle draw.
-// Do not extrapolate to TREADR, damage, glass or paint.
+// Exact name lookup plus live draw identity. The caller also requires the
+// verified opaque car combiner. Unknown or ambiguous textures use geometry.
 inline constexpr uint32_t kVerifiedTreadNormal=0x1a268b3cu;
 inline uint32_t VerifiedCarNormal(const CarMapLookup& ids, CarMapTextureId id) noexcept {
     const int match=MatchCarMap(ids,id);
-    return match==1 && kCarMapCandidates[1].normal==kVerifiedTreadNormal
-        ? kVerifiedTreadNormal : 0u;
+    return match>=0 ? kCarMapCandidates[std::size_t(match)].normal : 0u;
 }
 
 // The input already includes the M5B2B split material and fog. Keep the
 // original alpha and environment term. A compatibility BRDF, not the PC FX.
 inline std::string CarNormalPixelHlsl(std::string s, unsigned mode) {
-    if(mode!=7 && mode!=8)return {};
+    if(mode!=7 && mode!=8 && mode!=9)return {};
     auto replace=[&](std::string_view from,std::string_view to){
         auto p=s.find(from);
         if(p==std::string::npos || s.find(from,p+from.size())!=std::string::npos)return false;
@@ -29,7 +28,7 @@ inline std::string CarNormalPixelHlsl(std::string s, unsigned mode) {
                 "    float4 ssCarEnergy[3];\n"
                 "    float4 ssCarPower;\n"))return {};
     const std::string entry="float4 main(VOut i, bool front : SV_IsFrontFace) : SV_Target {\n";
-    const std::string helper=R"HLSL(
+    std::string helper=R"HLSL(
 Texture2D ssCarNormal : register(t8);
 void ssCarMappedLight(float4 pixel,float2 uv,float3 oldSpec,out float3 tint,out float3 spec) {
     tint=sunset_world_light.rgb;
@@ -79,6 +78,26 @@ void ssCarMappedLight(float4 pixel,float2 uv,float3 oldSpec,out float3 tint,out 
     spec=max(ssCarEnergy[2].rgb,0.0)*highlight;
 }
 )HLSL";
+    if(mode==9){
+        auto modify=[&](std::string_view from,std::string_view to){
+            const auto p=helper.find(from);
+            if(p==std::string::npos || helper.find(from,p+from.size())!=std::string::npos)return false;
+            helper.replace(p,from.size(),to);
+            return true;
+        };
+        if(!modify("Texture2D ssCarNormal : register(t8);\n","") ||
+           !modify("    float3 mapN=ssCarNormal.Sample(smp0,uv).rgb*2.0-1.0;\n","") ||
+           !modify("    float2 ux=ddx(uv),uy=ddy(uv);\n","") ||
+           !modify("float nn=dot(N,N),det=ux.x*uy.y-ux.y*uy.x;","float nn=dot(N,N);") ||
+           !modify("float mm=dot(mapN,mapN),pp=dot(P,P);","float pp=dot(P,P);") ||
+           !modify("abs(det)>1e-12 && mm>1e-6 && pp>1e-12","pp>1e-12"))return {};
+        const auto begin=helper.find("    float3 T=(dx*uy.y-dy*ux.y)/det;");
+        const auto end=helper.find("    float3 L=ssCarDirectional[0].xyz;");
+        if(begin==std::string::npos || end==std::string::npos || end<=begin)return {};
+        helper.replace(begin,end-begin,"    float3 M=N;\n");
+        if(!modify("float a=saturate(dot(N,L)),b=saturate(dot(M,L));","float b=saturate(dot(M,L));") ||
+           !modify("float3 ref=A+D*a;","float3 ref=A+D*0.35;"))return {};
+    }
     if(!replace(entry,helper+entry))return {};
     constexpr std::string_view uv="(tc0.xy / tc0.w) + texsize[0].zw";
     if(mode==8){
@@ -90,7 +109,7 @@ void ssCarMappedLight(float4 pixel,float2 uv,float3 oldSpec,out float3 tint,out 
     }
     const std::string old="float3 msc = clamp((float3)((max(r0.rgb, 0) * (1 - saturate(float4(0,0,0,0).rgb)) * sunset_world_light.rgb) + (max(v1.rgb, 0) * max(r0.aaa, 0) * sunset_car_specular_scale.rgb)), -1, 1);\n";
     const std::string mapped="float3 ssTreadTint,ssTreadSpec;\n"
-        "ssCarMappedLight(i.pos,"+std::string(uv)+",max(v1.rgb,0)*sunset_car_specular_scale.rgb,ssTreadTint,ssTreadSpec);\n"
+        "ssCarMappedLight(i.pos,"+std::string(mode==9?std::string_view("float2(0,0)"):uv)+",max(v1.rgb,0)*sunset_car_specular_scale.rgb,ssTreadTint,ssTreadSpec);\n"
         "float3 msc = clamp((float3)((max(r0.rgb, 0) * (1 - saturate(float4(0,0,0,0).rgb)) * ssTreadTint) + (ssTreadSpec * max(r0.aaa, 0))), -1, 1);\n";
     if(!replace(old,mapped))return {};
     return s;
