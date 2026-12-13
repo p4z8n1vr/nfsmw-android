@@ -9,6 +9,7 @@
 #include "common/texture_packs.h"
 #include "sunset_sky.h"
 #include "sunset_car_map_identity.h"
+#include "sunset_dynamic_lights.h"
 #include "core/log.h"
 #include "cpu/x86_ops.h"
 #include "gpu/texture.h"
@@ -30,6 +31,7 @@ void TexturePacksFrame(X86Context& ctx) {
     // TEXTURE PACKS off: none found, and native/vulkan.cpp binds the game's own again at the next draw
     if (!Opt().texture_packs) {
         sunset::PublishCarMapLookup({});
+        sunset::PublishEmissiveBindings({});
         texpacks::Publish(std::move(bound));
         return;
     }
@@ -114,6 +116,35 @@ void TexturePacksFrame(X86Context& ctx) {
         }
         first=false; last=ids;
         sunset::PublishCarMapLookup(ids);
+    }
+    // Bounded refresh on the game thread; never publish light IDs as
+    // replacement textures. Reject aliases and stale dimension/format matches.
+    if(const auto* cfg=sunset::Get(); cfg && cfg->dynamic_lights){
+        static unsigned light_refresh=0;
+        if(light_refresh++%4u==0){
+            sunset::EmissiveBindings light_ids;
+            for(size_t i=0;i<cfg->emissive_rules.size();++i){
+                const auto& rule=cfg->emissive_rules[i];
+                const uint32_t info=kernel::CallGuest(ctx,kGetTextureInfo,{rule.hash,0,0});
+                uint32_t plat=0;
+                if(info && info<=0xfffffffcu && mem::IsCommitted(info) &&
+                   mem::IsCommitted(info+3))plat=kernel::R32(info);
+                gpu::TextureDesc d{};
+                if(plat && plat<=0xffffffdbu && mem::IsCommitted(plat+kPlatD3D) &&
+                   mem::IsCommitted(plat+kPlatD3D+0x14) &&
+                   gpu::Describe(plat+kPlatD3D,d) && d.data && !d.cube && !d.linear &&
+                   d.depth==1 && d.width && d.height && !gpu::Format(d.format).depth)
+                    sunset::AddEmissiveBinding(light_ids,d.data,{d.width,d.height,d.format,uint32_t(i),false});
+            }
+            static size_t last=~size_t(0);
+            if(last!=light_ids.size()){
+                last=light_ids.size();
+                LOGR("sunset: emissive lookup resolved=%zu/%zu",last,cfg->emissive_rules.size());
+            }
+            sunset::PublishEmissiveBindings(std::move(light_ids));
+            ctx.eax=saved[0];ctx.ecx=saved[1];ctx.edx=saved[2];ctx.ebx=saved[3];
+            ctx.esi=saved[4];ctx.edi=saved[5];ctx.ebp=saved[6];
+        }
     }
     for (uint32_t hash : hashes) {
         uint32_t info = kernel::CallGuest(ctx, kGetTextureInfo, {hash, 0, 0});

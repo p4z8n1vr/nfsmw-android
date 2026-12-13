@@ -1442,12 +1442,14 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
         sunset::CarLightSample& energy; sunset::CarLightSample old_energy;
         sunset::WeatherVector& wet; sunset::WeatherVector& water;
         sunset::WeatherVector old_wet,old_water;
-        ~RestoreCar(){tint=old_tint;spec=old_spec;scale=old_scale;energy=old_energy;wet=old_wet;water=old_water;}
+        sunset::WeatherVector& lights; sunset::WeatherVector old_lights;
+        ~RestoreCar(){tint=old_tint;spec=old_spec;scale=old_scale;energy=old_energy;wet=old_wet;water=old_water;lights=old_lights;}
     } restore_car{g_state.sunset_car_light,g_state.sunset_car_specular,g_state.sunset_car_specular_scale,
                   g_state.sunset_car_light,g_state.sunset_car_specular,g_state.sunset_car_specular_scale,
                   g_state.sunset_car_energy,g_state.sunset_car_energy,
                   g_state.sunset_wet_surface,g_state.sunset_water_specular,
-                  g_state.sunset_wet_surface,g_state.sunset_water_specular};
+                  g_state.sunset_wet_surface,g_state.sunset_water_specular,
+                  g_state.sunset_local_lights,g_state.sunset_local_lights};
     if(const auto* car_atmosphere=sunset::CurrentAtmosphere();car_atmosphere){
         // Geometry is submitted outside the car render wrappers as well.
         // Carry the weather sample; only the verified material may consume it.
@@ -1457,6 +1459,7 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
         g_state.sunset_car_energy=car_atmosphere->car_energy;
         g_state.sunset_wet_surface=car_atmosphere->wet_surface;
         g_state.sunset_water_specular=car_atmosphere->water_specular;
+        g_state.sunset_local_lights=car_atmosphere->local_lights;
         g_state.sunset_car_specular[3]=sunset::InCarRender()?1.f:
             sunset::InCarConnection()?2.f:3.f;
     }

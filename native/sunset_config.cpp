@@ -1,4 +1,5 @@
 #include "sunset_config.h"
+#include "sunset_dynamic_lights.h"
 
 #include <cmath>
 #include <initializer_list>
@@ -103,6 +104,7 @@ void Validate(Config& c) {
                          "TunnelLightIntensity", "DisableNightShadows", "MSAAx8", "DisableSunFlare",
                          "RoadblockLights", "Exposure", "NosLight", "NosEmmiter", "NosFix"});
         Numbers(flags, {"CustomMeshDist", "MaxLights", "FlareDistance", "EditorScale"});
+        c.disable_night_shadows=flags.At("DisableNightShadows").Boolean();
         const auto& t = c.settings.At("Time");
         c.time = {t.At("ForceTime").Number(), t.At("TimeUpdateRate").Number(),
                   t.At("LightsOn").Number(), t.At("LightsOff").Number(),
@@ -142,6 +144,10 @@ void Validate(Config& c) {
             Light(c.spotlights.At(key)); ++c.light_count;
         }
         Texts(c.spotlights.At("HelicopterLight"), {"Flare"});
+        const auto& head=c.spotlights.At("CarHeadLights");
+        const auto rgb=Vector(head.At("Color"),3);
+        for(size_t i=0;i<3;++i)c.headlights.color[i]=rgb[i];
+        c.headlights.intensity=head.At("Intensity").Number();
         for (const auto& group : c.spotlights.At("FrontEndLights").Sequence()) {
             Numbers(group, {"Type", "Time"}); Texts(group, {"Flare"});
             for (const auto& l : group.At("SpotLights").Sequence()) { Light(l); ++c.light_count; }
@@ -164,9 +170,23 @@ void Validate(Config& c) {
         }
     });
     Section("Textures.yml", [&] {
+        c.emissive_rules.clear();
         for (const auto& node : c.textures.At("Textures").Sequence()) {
             Texts(node, {"Name", "Mask"}); Numbers(node, {"Brightness"}); Vectors(node, {"Color"}, 3);
             Booleans(node, {"AlwaysOn", "Prelit", "IgnoreWeather", "UseVertexColor"});
+            // Only unmasked prelit surfaces have a safe single-texture
+            // compatibility path. Preserve masked/vertex-specific PC rules.
+            if(node.At("Prelit").Boolean() && node.At("Mask").Text().empty()){
+                EmissiveRule r;
+                r.name=node.At("Name").Text();
+                r.hash=LightTextureHash(r.name);
+                const auto rgb=Vector(node.At("Color"),3);
+                for(size_t i=0;i<3;++i)r.color[i]=rgb[i];
+                r.brightness=node.At("Brightness").Number();
+                r.always_on=node.At("AlwaysOn").Boolean();
+                r.ignore_weather=node.At("IgnoreWeather").Boolean();
+                if(r.hash && r.brightness>=0)c.emissive_rules.push_back(std::move(r));
+            }
         }
     });
 }

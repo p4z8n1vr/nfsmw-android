@@ -1,6 +1,8 @@
 #pragma once
 
 #include <filesystem>
+#include <array>
+#include <cstdint>
 #include <cstddef>
 #include <map>
 #include <memory>
@@ -30,6 +32,17 @@ struct TimeSettings {
 };
 
 using WeatherValues = std::map<std::string, std::vector<float>, std::less<>>;
+struct EmissiveRule {
+    uint32_t hash=0;
+    std::string name;
+    std::array<float,3> color{};
+    float brightness=0;
+    bool always_on=false, ignore_weather=false;
+};
+struct VehicleLightProfile {
+    std::array<float,3> color{1.f,1.f,1.f};
+    float intensity=2.f;
+};
 struct WeatherKey {
     float time;
     WeatherValues clear, rain;
@@ -41,6 +54,9 @@ struct Config {
     TimeSettings time{};
     std::vector<WeatherKey> weather_keys;
     size_t light_count = 0;
+    bool dynamic_lights = true, disable_night_shadows = false;
+    VehicleLightProfile headlights{};
+    std::vector<EmissiveRule> emissive_rules;
     bool material_trace = false; // opt-in diagnostic marker; no shading changes
     bool car_map_trace = false; // opt-in guest texture identity audit
     unsigned car_normal_mode = 1; // 0 off, 1 shading, 2 raw RGB probe

@@ -94,6 +94,11 @@ LoadResult Load(const std::filesystem::path& texture_root) {
         candidate->meshes = ReadYaml(data / "Meshes.yml");
         candidate->textures = ReadYaml(data / "Textures.yml");
         Validate(*candidate);
+        ec.clear();
+        candidate->dynamic_lights=!std::filesystem::is_regular_file(root/"dynamic-lights-off",ec);
+        LOGR("sunset: dynamic lights %s; unmasked prelit rules=%zu; night shadows=%d",
+             candidate->dynamic_lights?"enabled":"disabled",candidate->emissive_rules.size(),
+             int(candidate->disable_night_shadows));
         // Diagnostics never affect whether a valid SunSet installation loads.
         ec.clear();
         candidate->material_trace=std::filesystem::is_regular_file(root/"material-trace",ec);

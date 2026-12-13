@@ -20,6 +20,7 @@
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "sunset_atmosphere.h"
+#include "sunset_dynamic_lights.h"
 #include "sunset_sky.h"
 
 namespace game {
@@ -108,6 +109,7 @@ constexpr uint32_t kHorizonHaze = 0x4279D7;
 constexpr uint32_t kHeadlightBeamColor = 0x469B0C;
 inline int g_headlights_clear_frames = 0;
 inline bool g_prev_night_mode = false;
+inline bool g_sunset_headlights_valid=false, g_sunset_headlights=false;
 
 // the colour data of a view's target, [target + 8]'s, as a texture's address reads
 uint32_t TargetData(uint32_t target) {
@@ -116,6 +118,21 @@ uint32_t TargetData(uint32_t target) {
 }
 
 void ApplyGraphicsSwitches() {
+    sunset::WeatherState weather;
+    const auto* cfg=sunset::Get();
+    const bool dynamic=cfg && cfg->dynamic_lights && Opt().texture_packs &&
+        sunset::ReadWeather(weather) && weather.active;
+    const auto lighting=dynamic?sunset::LocalLightParams(weather):sunset::WeatherVector{};
+    g_sunset_headlights_valid=dynamic && lighting[3]==1.f;
+    g_sunset_headlights=g_sunset_headlights_valid && weather.world_lights;
+    const bool vehicle_night=g_sunset_headlights_valid?g_sunset_headlights:Opt().night_mode;
+    const bool night_shadows_off=g_sunset_headlights_valid && g_sunset_headlights && cfg->disable_night_shadows;
+    static int last_light=-1,last_shadow=-1;
+    if(g_sunset_headlights_valid && (last_light!=int(vehicle_night)||last_shadow!=int(night_shadows_off))){
+        last_light=int(vehicle_night);last_shadow=int(night_shadows_off);
+        LOGR("sunset: vehicle lights state=%d night_shadows_disabled=%d car_power=%.3f",
+             last_light,last_shadow,double(lighting[2]));
+    }
     // HALF and QUARTER draw the cube every 2nd or 4th frame; between, the cars read the faces drawn last. OFF still
     // draws it every 512th: a cube never drawn leaves the paint white, whatever native/vulkan.cpp binds for it. Out of a
     // race and in its first frames it is drawn every frame: a race's cube is new, and its cars stayed white until the
@@ -145,14 +162,16 @@ void ApplyGraphicsSwitches() {
     std::memcpy(kernel::HostPtr(kSkyMidday), midday, sizeof(kSkyNight));
     std::memcpy(kernel::HostPtr(kSkySunset), sunset, sizeof(kSkyNight));
     kernel::G<uint8_t>(kHorizonHaze) = Opt().night_mode ? 0 : 1;
-    kernel::W32(kHeadlightBeamColor, Opt().night_mode ? 0x48FFF4D8 : 0x80cccccc);
+    kernel::W32(kHeadlightBeamColor, vehicle_night?
+        (g_sunset_headlights_valid?sunset::HeadlightBeamColor(cfg->headlights,lighting[2]):0x48FFF4D8u):
+        0x80ccccccu);
 
     // Car headlight beam quad geometry tuning:
     // Default vanilla is a 20m flat rectangle (13m center, 10m length, 4.9m width) which severely clips/floats on curves.
     // In night mode, use a realistic 12m cone (10m center, 6m length, 5.2m wide ahead, 2.4m at bumper) that hugs road contours.
     static const float kBeamDay[5] = {13.0f, 10.0f, 4.9f, 10.0f, 4.9f};
     static const float kBeamNight[5] = {10.0f, 6.0f, 5.2f, 6.0f, 2.4f};
-    const float* beam = Opt().night_mode ? kBeamNight : kBeamDay;
+    const float* beam = vehicle_night ? kBeamNight : kBeamDay;
     kernel::G<float>(0x469ACC) = beam[0];
     kernel::G<float>(0x469AE4) = beam[1];
     kernel::G<float>(0x469AE8) = beam[1];
@@ -163,7 +182,7 @@ void ApplyGraphicsSwitches() {
     kernel::G<float>(0x469AFC) = beam[4];
     kernel::G<float>(0x469B00) = beam[4];
 
-    bool night = Opt().night_mode;
+    bool night = vehicle_night;
     if (!night && g_prev_night_mode) g_headlights_clear_frames = 120;
     g_prev_night_mode = night;
     if (g_headlights_clear_frames > 0) --g_headlights_clear_frames;
@@ -533,7 +552,7 @@ X86_EXTERN_FUNC(__imp__sub_0024AB90);
 X86_FUNC(sub_0024AB90) {
     uint32_t ptr = kernel::R32(ctx.esp + 4);
     if (ptr && mem::IsCommitted(ptr)) {
-        if (game::Opt().night_mode) {
+        if (game::g_sunset_headlights_valid?game::g_sunset_headlights:game::Opt().night_mode) {
             kernel::W32(ptr, kernel::R32(ptr) | 7);
         } else if (game::g_headlights_clear_frames > 0) {
             kernel::W32(ptr, kernel::R32(ptr) & ~7u);
@@ -546,7 +565,7 @@ X86_FUNC(sub_0024AB90) {
 // activates the "2PLAYERHEADLIGHT1" headlight beam quad projected onto the road surface
 X86_EXTERN_FUNC(__imp__sub_0024ABE0);
 X86_FUNC(sub_0024ABE0) {
-    if (game::Opt().night_mode) {
+    if (game::g_sunset_headlights_valid?game::g_sunset_headlights:game::Opt().night_mode) {
         kernel::W32(ctx.esp + 20, 1);
     }
     __imp__sub_0024ABE0(ctx, base);

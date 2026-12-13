@@ -53,6 +53,7 @@
 #include "sunset_car_normal.h"
 #include "sunset_material_resources.h"
 #include "sunset_wet_material.h"
+#include "sunset_dynamic_lights.h"
 #include <cstddef>
 
 
@@ -127,6 +128,14 @@ static_assert(sizeof(WetDrawConstants<DrawConstants>)<=kUboRange);
 static_assert(offsetof(WetDrawConstants<DrawConstants>,wet)==sizeof(DrawConstants));
 static_assert(offsetof(WetDrawConstants<CarNormalDrawConstants>,wet)==sizeof(CarNormalDrawConstants));
 static_assert(offsetof(WetDrawConstants<WorldMaterialDrawConstants>,wet)==sizeof(WorldMaterialDrawConstants));
+template<class Base> struct EmissiveDrawConstants {
+    Base base;
+    sunset::WeatherVector emission;
+};
+static_assert(offsetof(EmissiveDrawConstants<DrawConstants>,emission)==sizeof(DrawConstants));
+static_assert(offsetof(EmissiveDrawConstants<FogDrawConstants>,emission)==sizeof(FogDrawConstants));
+static_assert(offsetof(EmissiveDrawConstants<DirectionalDrawConstants>,emission)==sizeof(DirectionalDrawConstants));
+static_assert(sizeof(EmissiveDrawConstants<DirectionalDrawConstants>)<=kUboRange);
 
 // perf diagnostic: nanoseconds since t, for g_perf
 uint64_t SinceNs(std::chrono::steady_clock::time_point t) {
@@ -816,6 +825,7 @@ struct DrawTextures {
     bool small = false;  // a stage reads a target smaller than the frame
     // Diagnostic metadata only. Never consulted for texture selection.
     bool material_trace=false;
+    bool emissive_trace=false;
     bool car_map_trace=false;
     unsigned car_normal_mode=0;
     unsigned world_map_probe=0;
@@ -3575,7 +3585,8 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
         if (car_material && !src.empty()) src=sunset::CarMaterialPixelHlsl(std::move(src));
         if (world_map_probe && !src.empty()) {
             const unsigned mode=world_map_probe;
-            if(mode==10 || mode==11)
+            if(mode==17 || mode==18)src=sunset::EmissivePixelHlsl(std::move(src),mode);
+            else if(mode==10 || mode==11)
                 src=sunset::WetWorldPixelHlsl(sunset::WorldMapProbePixelHlsl(std::move(src),mode-5));
             else if(mode>=12 && mode<=14)
                 src=sunset::WetCarPixelHlsl(sunset::CarNormalPixelHlsl(std::move(src),mode==13?9u:7u),mode==14);
@@ -3583,6 +3594,9 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
             else src=sunset::WorldMapProbePixelHlsl(std::move(src),mode);
         }
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
+    } else if(world_map_probe==19){
+        src=sunset::EmissivePixelHlsl(std::move(src),19);
+        if(src.empty()){sh.ps=VK_NULL_HANDLE;return;}
     } else if(world_map_probe==15 || world_map_probe==16){
         src=sunset::WetReflectionPixelHlsl(std::move(src),world_map_probe==16);
         if(src.empty()){sh.ps=VK_NULL_HANDLE;return;}
@@ -3895,7 +3909,7 @@ VkImageView VulkanBackend::BindTexture(const State& s, int stage, DrawTextures& 
     stages.levels[stage] = 1;
     TextureDesc d;
     if (!s.textures[size_t(stage)] || !Describe(s.textures[size_t(stage)], d)) return VK_NULL_HANDLE;
-    if(stages.material_trace || stages.car_map_trace || stages.car_normal_mode){
+    if(stages.material_trace || stages.car_map_trace || stages.car_normal_mode || stages.emissive_trace){
         stages.material_data[stage]=d.data;
         stages.material_w[stage]=d.width;
         stages.material_h[stage]=d.height;
@@ -4109,6 +4123,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     DrawTextures stages;
     const auto* material_cfg=sunset::Get();
+    stages.emissive_trace=material_cfg && material_cfg->dynamic_lights && !tagged_sky &&
+        game::Opt().texture_packs && s.sunset_local_lights[3]==1.f &&
+        draw_rt_ && draw_rt_->gw==guest_w_ && draw_rt_->gh==guest_h_ && sh.prog && !a.pretransformed;
     stages.material_trace=material_cfg && material_cfg->material_trace &&
         s.sunset_car_specular[3]!=0.f && !tagged_sky;
     stages.car_map_trace=material_cfg && material_cfg->car_map_trace &&
@@ -4130,10 +4147,18 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         return;
     // SHADOWS off: the trees' and buildings' shadows on the road are the frame's one 2x multiply (DST_COLOR, SRC_COLOR)
     constexpr uint32_t kBlendDstColor = 0x306, kBlendSrcColor = 0x300;
-    if (!game::Opt().shadows && draw_rt_ && draw_rt_->gw == guest_w_ && draw_rt_->gh == guest_h_ &&
+    const bool night_shadow_off=material_cfg && material_cfg->dynamic_lights &&
+        material_cfg->disable_night_shadows && game::Opt().texture_packs &&
+        s.sunset_local_lights[3]==1.f && s.sunset_local_lights[0]==1.f;
+    if ((!game::Opt().shadows || night_shadow_off) && draw_rt_ && draw_rt_->gw == guest_w_ && draw_rt_->gh == guest_h_ &&
         SimpleState(s, kMBlendEnable) && SimpleState(s, kMSrcBlend) == kBlendDstColor &&
-        SimpleState(s, kMDestBlend) == kBlendSrcColor)
+        SimpleState(s, kMDestBlend) == kBlendSrcColor){
+        if(night_shadow_off){
+            static bool logged=false;
+            if(!logged){logged=true;LOGR("sunset: night world shadow pass suppressed");}
+        }
         return;
+    }
     PixelKey pk = MakePixelKey(s, stages.info);
     // FOG off leaves the factor at 1, no fog for the D3D final combiner (C the fog colour). Most Wanted's takes the fog
     // alpha as an amount towards its constant (A fog alpha, B C0, C r0): at 1 the whole picture was that grey. Its A
@@ -4512,6 +4537,43 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             }
         }
     }
+    const sunset::EmissiveRule* emission_rule=nullptr;
+    sunset::WeatherVector emission{};
+    bool emissive_draw=false;
+    if(pipe && stages.emissive_trace && material_cfg && !sky && !car_lighting &&
+       !world_map_view && !wet_reflection && !sub_h && draw_ds_ &&
+       a.topology==Topology::Triangles && s.rs[kRsZEnable] &&
+       pk.programmable && pk.tex_modes==1u && pk.tex[0].kind==kTex2D &&
+       !pk.tex[0].rect && !pk.tex[0].shadow && !stages.rt[0] &&
+       stages.material_data[0] && !SimpleState(s,kMBlendEnable)){
+        emission_rule=sunset::MatchEmissive(*material_cfg,stages.material_data[0],
+            stages.material_w[0],stages.material_h[0],stages.material_format[0]);
+        if(emission_rule){
+            emission=sunset::EmissiveEnergy(*emission_rule,s.sunset_local_lights);
+            if(emission[3]==1.f){
+                const unsigned mode=weather_fog?(directional?18u:17u):19u;
+                const uint64_t identity=Hash(&pk,sizeof(pk))^(0x53534c4954473031ull+mode);
+                static std::unordered_set<uint64_t> failed;
+                if(!failed.contains(identity)){
+                    DrawShaders next=sh;
+                    next.pkey=identity;
+                    EnsurePixelShader(pk,next,false,weather_fog,directional,false,mode);
+                    PsoKey nk{};
+                    VkPipeline np=VK_NULL_HANDLE;
+                    if(next.ps){
+                        BuildPipelineKey(s,a,next,nk);
+                        np=last_pipe_ && !std::memcmp(&nk,&last_pso_,sizeof(nk))?
+                            last_pipe_:EnsurePipeline(nk,next.vs,next.ps);
+                    }
+                    if(np){sh=next;k=nk;pipe=np;emissive_draw=true;}
+                    else {
+                        failed.insert(identity);
+                        LOGE("sunset: emissive variant unavailable; keeping original material");
+                    }
+                }
+            }
+        }
+    }
     last_pso_ = k;
     last_pipe_ = pipe;
     if (!pipe) return;
@@ -4588,10 +4650,16 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                     dc=Constants(&w,sizeof(w));
                 } else dc=Constants(&material,sizeof(material));
             } else {
-                dc=Constants(&d,sizeof(d));
+                if(emissive_draw){
+                    const EmissiveDrawConstants<DirectionalDrawConstants> e{d,emission};
+                    dc=Constants(&e,sizeof(e));
+                } else dc=Constants(&d,sizeof(d));
             }
         } else {
-            dc=Constants(&fog,sizeof(fog));
+            if(emissive_draw){
+                const EmissiveDrawConstants<FogDrawConstants> e{fog,emission};
+                dc=Constants(&e,sizeof(e));
+            } else dc=Constants(&fog,sizeof(fog));
         }
         if (dc.cpu && !use_fog && !weather_nofog_logged_) {
             weather_nofog_logged_=true;
@@ -4609,6 +4677,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     } else if(wet_reflection){
         const WetDrawConstants<DrawConstants> w{c,s.sunset_wet_surface,s.sunset_water_specular};
         dc=Constants(&w,sizeof(w));
+    } else if(emissive_draw){
+        const EmissiveDrawConstants<DrawConstants> e{c,emission};
+        dc=Constants(&e,sizeof(e));
     } else {
         dc = Constants(&c, sizeof(c));
     }
@@ -4700,6 +4771,13 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             LOGR("sunset: world map probe draw recorded mode=%s name=%s diffuse=%08X map=%08X slot=3 fog=%d",
                  sunset::WorldMapProbeName(stages.world_map_probe),world_map_pair->name,
                  world_map_pair->diffuse,world_map_hash,int(use_fog));
+    }
+    if(emissive_draw && emission_rule){
+        static std::unordered_set<uint32_t> shown;
+        if(shown.insert(emission_rule->hash).second)
+            LOGR("sunset: emissive draw recorded name=%s hash=%08X rgb=%.3f/%.3f/%.3f fog=%d",
+                emission_rule->name.c_str(),emission_rule->hash,
+                double(emission[0]),double(emission[1]),double(emission[2]),int(use_fog));
     }
     if(wet_world || wet_car || wet_reflection){
         static bool shown[4]={};

@@ -200,6 +200,7 @@ struct State {
     std::array<std::array<float,4>,9> sunset_directional{};
     std::array<float,4> sunset_world_specular{};
     std::array<float,4> sunset_wet_surface{}, sunset_water_specular{};
+    std::array<float,4> sunset_local_lights{};
     // Captured with a live SunSet atmosphere; only verified car draws consume the tint.
     std::array<float,4> sunset_car_light{1.f,1.f,1.f,0.f};
     std::array<float,4> sunset_car_specular{}; // w: 0 inactive, 1 car, 2 connection, 3 other atmosphere

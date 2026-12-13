@@ -12,6 +12,7 @@ struct Atmosphere {
     DirectionalEnergy directional_energy{};
     WeatherVector world_specular{};
     WeatherVector wet_surface{}, water_specular{};
+    WeatherVector local_lights{};
     CarLightSample car_energy{};
     WorldLightTint car_light{1.f,1.f,1.f,0.f};
     WeatherVector car_specular_scale{1.f,1.f,1.f,0.f};
