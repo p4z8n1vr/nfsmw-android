@@ -63,6 +63,10 @@ struct Config {
     unsigned world_map_probe = 5; // 0 off, 1..4 diagnostics, 5 shading, 6 flipped normal Y
     bool wet_materials = true;
     bool wet_car_raindrops = false; // experimental UV/material association
+    bool post_effects=true, post_bloom=true, post_exposure=false, post_rays=true;
+    bool post_present_experimental=false;
+    std::string post_filter_name;
+    float post_filter_power=0.f;
 };
 
 // Validates the original v1.15.2 schema and prepares typed weather keyframes.

@@ -53,6 +53,7 @@
 #include "sunset_car_normal.h"
 #include "sunset_material_resources.h"
 #include "sunset_wet_material.h"
+#include "sunset_post.h"
 #include "sunset_dynamic_lights.h"
 #include <cstddef>
 
@@ -1576,6 +1577,8 @@ private:
     bool weather_nofog_logged_ = false;
     bool sky_disabled_ = false;
     bool sky_logged_ = false;
+    bool post_sky_seen_=false, post_present_disabled_=false;
+    sunset::SkyParams post_sky_{};
     bool sky_panorama_attempted_ = false, sky_panorama_ready_ = false, sky_panorama_rain_ = false;
     Image sky_panorama_[2];
     VkSampler sky_panorama_sampler_ = VK_NULL_HANDLE;
@@ -4757,6 +4760,10 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     } else {
         vkCmdDraw(Cb(), a.draw_count, 1, 0, 0);
     }
+    if(sky && draw_rt_ && draw_rt_->gw==guest_w_ && draw_rt_->gh==guest_h_){
+        post_sky_=s.sunset_sky;
+        post_sky_seen_=true;
+    }
     if(world_map_view && world_map_pair){
         static std::unordered_set<uint64_t> announced;
         const uint64_t identity=(uint64_t(stages.world_map_probe)<<32)|world_map_pair->diffuse;
@@ -5294,6 +5301,30 @@ bool VulkanBackend::AcquireImage(uint32_t& index) {
 }
 
 void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
+    VkImageView color_cube=VK_NULL_HANDLE;
+    const auto* color_cfg=sunset::Get();
+    if(t && post_sky_seen_ && !post_present_disabled_ && color_cfg &&
+       color_cfg->post_effects && color_cfg->post_present_experimental &&
+       game::Opt().texture_packs && color_cfg->post_filter_power>0.f && rep_cap_>=1024){
+        if(const auto* lut=sunset::FindPostLut(color_cfg->post_filter_name)){
+            const auto path=color_cfg->resource_root/"textures"/lut->file;
+            static uint32_t validated=0;
+            static bool valid=false;
+            if(validated!=lut->hash){
+                validated=lut->hash;
+                std::error_code ec;
+                const auto bytes=std::filesystem::file_size(path,ec);
+                std::array<uint8_t,128> h{};
+                std::ifstream in(path,std::ios::binary);
+                valid=!ec && in.read(reinterpret_cast<char*>(h.data()),h.size()) &&
+                    sunset::ValidPostLut(h,bytes);
+                LOGR("sunset: post LUT resource name=%s hash=%08X valid=%d",
+                     lut->name.data(),lut->hash,int(valid));
+            }
+            if(valid)color_cube=BindWorldMapProbe(lut->hash,path);
+            if(gpu_failed_)return;
+        }
+    }
     EndRender();
     VkCommandBuffer cb = Cb();
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -5309,10 +5340,27 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     float aspect = game::Aspect();
     float w = float(swap_extent_.width), h = float(swap_extent_.height);
     float vw = std::min(w, h * aspect), vh = vw / aspect;
-    float c[16] = {0, 0, 1, 1, gamma_ ? 1.0f : 0.0f, 0, 1, 1};
+    float c[36] = {0, 0, 1, 1, gamma_ ? 1.0f : 0.0f, 0, 1, 1};
+    bool sunset_post=false;
+    const auto* cfg=sunset::Get();
+    sunset::WeatherState weather;
+    if(t && post_sky_seen_ && !post_present_disabled_ && cfg && cfg->post_effects &&
+       cfg->post_present_experimental && game::Opt().texture_packs &&
+       sunset::ReadWeather(weather) && weather.active){
+        auto p=sunset::BuildPostParams(weather,cfg->post_bloom && game::Opt().bloom,cfg->post_exposure,cfg->post_rays);
+        auto sun=sunset::ProjectSkyBody(post_sky_,aspect,false);
+        if(sun.status!=2 || post_sky_[9][2]<=0.f)p.rays={};
+        std::copy(p.exposure.begin(),p.exposure.end(),c+16);
+        std::copy(p.rays.begin(),p.rays.end(),c+20);
+        c[24]=sun.x*.5f+.5f; c[25]=.5f-sun.y*.5f; c[26]=sun.status==2?1.f:0.f;
+        std::copy(p.bloom.begin(),p.bloom.end(),c+28);
+        if(color_cube)c[32]=std::clamp(cfg->post_filter_power,0.f,1.f);
+        sunset_post=p.exposure[3]>0.f || p.rays[3]>0.f ||
+            (p.bloom[2]>0.f && p.bloom[3]>0.f && p.bloom[0]>0.f) || c[32]>0.f;
+    }
     // the screen filter and anti-aliasing, off unless the player picks them: the plain blit then
     uint32_t filter = game::Opt().screen_filter, aa = game::Opt().anti_aliasing;
-    bool post = t && (filter || aa);
+    bool post = t && (filter || aa || sunset_post);
     if (post) {
         c[8] = 1.0f / float(std::max(t->w, 1u));
         c[9] = 1.0f / float(std::max(t->h, 1u));
@@ -5324,13 +5372,32 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     }
     Alloc cbuf = Constants(c, sizeof(c));
     if (!cbuf.cpu) return;
-    VkPipeline pipe = t ? FullScreenPipeline(post ? kPresentHlsl : kBlitHlsl, "psmain", swap_fmt_, VK_FORMAT_UNDEFINED, false)
-                        : VK_NULL_HANDLE;
+    VkPipeline pipe=VK_NULL_HANDLE;
+    if(t && sunset_post){
+        static const std::string shader=sunset::PostPresentHlsl(kPresentHlsl);
+        if(!shader.empty())pipe=FullScreenPipeline(shader.c_str(),"psmain",swap_fmt_,VK_FORMAT_UNDEFINED,false);
+        if(!pipe){
+            sunset_post=false;
+            post_present_disabled_=true;
+            LOGE("sunset: experimental present post unavailable; keeping original present");
+        } else {
+            static unsigned last=~0u;
+            const unsigned features=unsigned(c[19]>0.f) | (unsigned(c[23]>0.f)<<1) |
+                (unsigned(c[30]>0.f && c[31]>0.f && c[28]>0.f)<<2) | (unsigned(c[32]>0.f)<<3);
+            if(features!=last){
+                last=features;
+                LOGR("sunset: post present active exposure=%d rays=%d bloom=%d lut=%d key=%.3f range=%.3f..%.3f threshold=%.3f filter_power=%.3f",
+                     int(features&1),int((features>>1)&1),int((features>>2)&1),int((features>>3)&1),
+                     double(c[16]),double(c[17]),double(c[18]),double(c[29]),double(c[32]));
+            }
+        }
+    }
+    if(t && !pipe)pipe=FullScreenPipeline(post?kPresentHlsl:kBlitHlsl,"psmain",swap_fmt_,VK_FORMAT_UNDEFINED,false);
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (pipe) {
         Transition(t->img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         Transition(lut_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        const VkImageView views[4] = {t->img.view, lut_.view, VK_NULL_HANDLE, VK_NULL_HANDLE};
+        const VkImageView views[4] = {t->img.view, lut_.view, sunset_post?color_cube:VK_NULL_HANDLE, VK_NULL_HANDLE};
         const VkSampler samplers[4] = {linear_, point_, point_, point_};
         set = Set(views, samplers);
     }
@@ -5591,6 +5658,7 @@ void VulkanBackend::Present(const Surface& front) {
         present_index_ = index;
         DrawFrame(t, index);
     }
+    post_sky_seen_=false;
     if (gpu_failed_) return;
     bool timed = pass_log_ && pass_times_ && pass_stamps_;
     if (timed) vkCmdWriteTimestamp(Cb(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pass_times_, pass_stamps_++);

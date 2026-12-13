@@ -94,6 +94,20 @@ LoadResult Load(const std::filesystem::path& texture_root) {
         candidate->meshes = ReadYaml(data / "Meshes.yml");
         candidate->textures = ReadYaml(data / "Textures.yml");
         Validate(*candidate);
+        const auto& post_flags=candidate->settings.At("Config");
+        candidate->post_bloom=post_flags.At("Bloom").Boolean();
+        candidate->post_exposure=post_flags.At("Exposure").Boolean();
+        candidate->post_rays=post_flags.At("GodRays").Boolean();
+        const auto& filter=candidate->settings.At("Filter");
+        candidate->post_filter_name=filter.At("Texture").Text();
+        candidate->post_filter_power=filter.At("Power").Number();
+        ec.clear();
+        candidate->post_effects=!std::filesystem::is_regular_file(root/"post-effects-off",ec);
+        ec.clear();
+        candidate->post_present_experimental=std::filesystem::is_regular_file(root/"post-present-experimental",ec);
+        LOGR("sunset: post effects enabled=%d bloom=%d exposure=%d rays=%d experimental_present=%d",
+             int(candidate->post_effects),int(candidate->post_bloom),int(candidate->post_exposure),
+             int(candidate->post_rays),int(candidate->post_present_experimental));
         ec.clear();
         candidate->dynamic_lights=!std::filesystem::is_regular_file(root/"dynamic-lights-off",ec);
         LOGR("sunset: dynamic lights %s; unmasked prelit rules=%zu; night shadows=%d",

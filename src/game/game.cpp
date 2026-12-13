@@ -22,6 +22,7 @@
 #include "sunset_atmosphere.h"
 #include "sunset_dynamic_lights.h"
 #include "sunset_sky.h"
+#include "sunset_post.h"
 
 namespace game {
 
@@ -488,13 +489,29 @@ X86_FUNC(sub_000C1BD0) {
 // In night mode, clamp bloom intensity (+0x170) to prevent blinding daytime glare
 X86_EXTERN_FUNC(__imp__sub_000CDA40);
 X86_FUNC(sub_000CDA40) {
-    if (!game::Opt().night_mode) return __imp__sub_000CDA40(ctx, base);
-    uint32_t obj = ctx.ecx;
-    float& bloom = kernel::G<float>(obj + 0x170);
-    float saved_bloom = bloom;
-    bloom = std::min(bloom, 0.20f);
-    __imp__sub_000CDA40(ctx, base);
-    bloom = saved_bloom;
+    const auto* cfg=sunset::Get();
+    sunset::WeatherState weather;
+    const bool active=cfg && cfg->post_effects && game::Opt().texture_packs &&
+        sunset::ReadWeather(weather) && weather.active;
+    if(!active && !game::Opt().night_mode)return __imp__sub_000CDA40(ctx,base);
+    const uint32_t obj=ctx.ecx;
+    if(!obj || obj>0xfffffe8bu || !mem::IsCommitted(obj+0x170) ||
+       !mem::IsCommitted(obj+0x173))return __imp__sub_000CDA40(ctx,base);
+    float& bloom=kernel::G<float>(obj+0x170);
+    const float saved=bloom;
+    if(active){
+        const auto p=sunset::BuildPostParams(weather,cfg->post_bloom && game::Opt().bloom,false,false);
+        bloom=sunset::BloomIntensity(saved,p.bloom);
+        static unsigned logged=0;
+        const unsigned bit=saved>0.f?2u:1u;
+        if(!(logged&bit) && p.bloom[3]==1.f){
+            logged|=bit;
+            LOGR("sunset: post bloom guest=%.3f adjusted=%.3f power=%.3f threshold=%.3f (guest intensity only)",
+                 double(saved),double(bloom),double(p.bloom[0]),double(p.bloom[1]));
+        }
+    } else bloom=std::min(saved,0.20f);
+    __imp__sub_000CDA40(ctx,base);
+    bloom=saved;
 }
 
 // Sun glare (0x0D5AB0) and sun disk/rays pass (0x0D5CA0): night mode skips them completely
