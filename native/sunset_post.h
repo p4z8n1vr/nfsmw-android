@@ -77,20 +77,14 @@ inline std::string PostPresentHlsl(std::string s){
     const std::string helper=R"HLSL(
 Texture2D ssColorCube : register(t2);
 float3 ssCube(float3 c){
-    // Use Load instead of a sampler: explicit trilinear interpolation with
-    // no bleed between slices and no mip/filter-state dependencies.
+    // Two bilinear samples, one per B slice, then interpolate B.
+    // Coordinates span texel centers within each slice: no slice bleed.
     float3 p=saturate(c)*31.0;
-    int3 a=int3(floor(p)), b=min(a+1,31);
-    float3 f=frac(p);
-    float3 c00=lerp(ssColorCube.Load(int3(a.x,a.y+32*a.z,0)).rgb,
-                     ssColorCube.Load(int3(b.x,a.y+32*a.z,0)).rgb,f.x);
-    float3 c10=lerp(ssColorCube.Load(int3(a.x,b.y+32*a.z,0)).rgb,
-                     ssColorCube.Load(int3(b.x,b.y+32*a.z,0)).rgb,f.x);
-    float3 c01=lerp(ssColorCube.Load(int3(a.x,a.y+32*b.z,0)).rgb,
-                     ssColorCube.Load(int3(b.x,a.y+32*b.z,0)).rgb,f.x);
-    float3 c11=lerp(ssColorCube.Load(int3(a.x,b.y+32*b.z,0)).rgb,
-                     ssColorCube.Load(int3(b.x,b.y+32*b.z,0)).rgb,f.x);
-    return lerp(lerp(c00,c10,f.y),lerp(c01,c11,f.y),f.z);
+    float z0=floor(p.z), z1=min(z0+1.0,31.0);
+    float2 uv0=float2((p.x+0.5)/32.0,(p.y+32.0*z0+0.5)/1024.0);
+    float2 uv1=float2((p.x+0.5)/32.0,(p.y+32.0*z1+0.5)/1024.0);
+    return lerp(ssColorCube.SampleLevel(ls,uv0,0).rgb,
+                ssColorCube.SampleLevel(ls,uv1,0).rgb,frac(p.z));
 }
 float3 ssBright(float2 uv){
     float3 c=Tap(saturate(uv));
@@ -119,7 +113,10 @@ float3 ssPost(float3 c,float2 uv){
         float solar=smoothstep(0.60,0.95,Luma(Tap(ssSun.xy)));
         c+=accum*(0.08/8.0)*ssRays.rgb*solar;
     }
-    if(ssExposure.w>0){
+    if(ssExposure.w>0 && ssExposure.y==ssExposure.z){
+        // Fixed bounds need no luminance reads (common at night).
+        c*=ssExposure.y;
+    } else if(ssExposure.w>0){
         // Spatial LDR luminance estimate; identical 9 samples at every pixel.
         // No time adaptation or HDR exposure history is claimed.
         float avg=0;

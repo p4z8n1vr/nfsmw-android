@@ -26,10 +26,12 @@ constexpr uint32_t kEvery = 8;  // presents
 void TexturePacksFrame(X86Context& ctx) {
     const std::vector<uint32_t>& hashes = texpacks::Hashes();
     static uint32_t frames = 0;
-    if (hashes.empty() || frames++ % kEvery) return;
+    if ((hashes.empty() && !sunset::Get()) || frames++ % kEvery) return;
     std::unordered_map<uint32_t, texpacks::Bound> bound;
     // TEXTURE PACKS off: none found, and native/vulkan.cpp binds the game's own again at the next draw
     if (!Opt().texture_packs) {
+        sunset::SetSkyTextures({});
+        sunset::ResetDeferredSky();
         sunset::PublishCarMapLookup({});
         sunset::PublishEmissiveBindings({});
         texpacks::Publish(std::move(bound));
@@ -123,6 +125,7 @@ void TexturePacksFrame(X86Context& ctx) {
         static unsigned light_refresh=0;
         if(light_refresh++%4u==0){
             sunset::EmissiveBindings light_ids;
+            light_ids.reserve(cfg->emissive_rules.size());
             for(size_t i=0;i<cfg->emissive_rules.size();++i){
                 const auto& rule=cfg->emissive_rules[i];
                 const uint32_t info=kernel::CallGuest(ctx,kGetTextureInfo,{rule.hash,0,0});

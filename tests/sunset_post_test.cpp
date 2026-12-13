@@ -36,7 +36,10 @@ int main(){
     assert(ValidPostLut(dds,131200));
     assert(!ValidPostLut(dds,131199));
     put(12,512);assert(!ValidPostLut(dds,131200));
-    assert(shader.find("ssColorCube.Load")!=shader.npos);
+    assert(shader.find("ssColorCube.SampleLevel(ls,uv0,0)")!=shader.npos);
+    assert(shader.find("ssColorCube.Load")==shader.npos);
+    assert(shader.find("ssExposure.y==ssExposure.z")!=shader.npos);
+    assert(shader.find("p.y+32.0*z1+0.5")!=shader.npos);
     assert(shader.find("ssBloom.y/(1.0+ssBloom.y)")!=shader.npos);
     std::cout<<"post parameter and shader transform tests passed\n";
 }

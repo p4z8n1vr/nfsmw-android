@@ -24,6 +24,9 @@ int main(){
     AddEmissiveBinding(ids,100,{64,32,11,0,false});
     PublishEmissiveBindings(ids);
     assert(MatchEmissive(c,100,64,32,11)==&c.emissive_rules[0]);
+    auto snapshot=g_emissive_bindings;
+    PublishEmissiveBindings(ids);
+    assert(g_emissive_bindings==snapshot);
     assert(!MatchEmissive(c,100,32,32,11));
     AddEmissiveBinding(ids,100,{64,32,11,1,false});
     PublishEmissiveBindings(ids);

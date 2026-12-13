@@ -55,6 +55,7 @@ inline WeatherVector EmissiveEnergy(const EmissiveRule& r,const WeatherVector& l
 struct EmissiveBinding {
     uint32_t width=0,height=0,format=0,rule=0;
     bool ambiguous=false;
+    bool operator==(const EmissiveBinding&) const = default;
 };
 using EmissiveBindings=std::unordered_map<uint32_t,EmissiveBinding>;
 inline std::mutex g_emissive_bindings_mutex;
@@ -66,9 +67,11 @@ inline void AddEmissiveBinding(EmissiveBindings& out,uint32_t data,EmissiveBindi
         it->second.height!=b.height || it->second.format!=b.format))it->second.ambiguous=true;
 }
 inline void PublishEmissiveBindings(EmissiveBindings out){
-    auto next=std::make_shared<const EmissiveBindings>(std::move(out));
+    std::shared_ptr<const EmissiveBindings> next;
     {
         std::lock_guard lock(g_emissive_bindings_mutex);
+        if(g_emissive_bindings && *g_emissive_bindings==out)return;
+        next=std::make_shared<const EmissiveBindings>(std::move(out));
         g_emissive_bindings.swap(next);
     }
 }

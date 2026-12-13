@@ -1431,7 +1431,7 @@ private:
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh, bool sky = false,
                            bool weather_fog = false, bool directional = false,
                            bool car_material = false, unsigned world_map_probe = 0);
-    VkImageView BindWorldMapProbe(uint32_t hash, const std::filesystem::path& original = {});
+    VkImageView BindWorldMapProbe(uint32_t hash, const std::filesystem::path& original = {}, bool color_lut=false);
     bool BindStageTextures(const State& s, DrawTextures& stages);
     VkImageView BindTexture(const State& s, int stage, DrawTextures& stages);
     VkImageView BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
@@ -1579,6 +1579,8 @@ private:
     bool sky_logged_ = false;
     bool post_sky_seen_=false, post_present_disabled_=false;
     sunset::SkyParams post_sky_{};
+    uint32_t post_lut_validated_=0;
+    bool post_lut_valid_=false;
     bool sky_panorama_attempted_ = false, sky_panorama_ready_ = false, sky_panorama_rain_ = false;
     Image sky_panorama_[2];
     VkSampler sky_panorama_sampler_ = VK_NULL_HANDLE;
@@ -3776,7 +3778,7 @@ VkImageView VulkanBackend::BindReplacement(int stage, const TextureDesc& d, uint
         if (cap != rep_cap_) {
             if (rep_cap_)
                 for (auto it = textures_.begin(); it != textures_.end();) {
-                    if (it->second.replaced) {
+                    if (it->second.replaced && (it->first>>32)!=0xfffffffdu) {
                         Retire(it->second.img);
                         it = textures_.erase(it);
                     } else {
@@ -3847,11 +3849,11 @@ VkImageView VulkanBackend::BindReplacement(int stage, const TextureDesc& d, uint
 // Auxiliary map is not a guest texture: its destination hash comes from the
 // verified ReTex material pairing, even when the Xbox never loads that name.
 // Reuse the existing async DDS reader, budget, resolution and texture GC.
-VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash, const std::filesystem::path& original) {
+VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash, const std::filesystem::path& original, bool color_lut) {
     // A normal guest key is a 32-bit guest data VA plus a valid palette VA.
     // 0xffffffff cannot be a valid palette VA; reserve this high word for
     // diagnostic auxiliary textures.
-    const uint64_t key=(original.empty()?0xffffffff00000000ull:0xfffffffe00000000ull) | hash;
+    const uint64_t key=(color_lut?0xfffffffd00000000ull:original.empty()?0xffffffff00000000ull:0xfffffffe00000000ull) | hash;
     auto it=textures_.find(key);
     if(it!=textures_.end()){
         auto& t=it->second;
@@ -3860,11 +3862,11 @@ VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash, const std::filesyste
         return t.img.view;
     }
     constexpr VkDeviceSize kFrameBudget=24ull<<20;
-    if(!rep_cap_ || rep_budget_>=kFrameBudget)return VK_NULL_HANDLE;
+    if((!rep_cap_ && !color_lut) || rep_budget_>=kFrameBudget)return VK_NULL_HANDLE;
     // SunSet tread resource is tiny (128x64 BC1); read directly from the
     // validated private resource directory, never from an overriding pack.
-    auto im=original.empty()?Reps().Take(hash,bc_,rep_cap_):ReadRepImage(original.string(),bc_,rep_cap_);
-    if(!im)return VK_NULL_HANDLE;
+    auto im=original.empty()?Reps().Take(hash,bc_,rep_cap_):ReadRepImage(original.string(),bc_,color_lut?1024u:rep_cap_);
+    if(!im || (color_lut && (im->w!=32 || im->h!=1024 || im->levels.size()!=1)))return VK_NULL_HANDLE;
     Tex tx{};
     tx.replaced=hash;
     switch(im->host){
@@ -3896,7 +3898,7 @@ VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash, const std::filesyste
     ++g_perf.texes;
     tx.frame=presents_+1;
     LOGR("sunset: %s uploaded hash=%08X size=%ux%u levels=%u format=%u",
-         original.empty()?"world map probe":"car normal map",hash,im->w,im->h,tx.levels,unsigned(tx.fmt));
+         color_lut?"post LUT":original.empty()?"world map probe":"car normal map",hash,im->w,im->h,tx.levels,unsigned(tx.fmt));
     auto view=tx.img.view;
     textures_.emplace(key,std::move(tx));
     return view;
@@ -5305,23 +5307,21 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     const auto* color_cfg=sunset::Get();
     if(t && post_sky_seen_ && !post_present_disabled_ && color_cfg &&
        color_cfg->post_effects && color_cfg->post_present_experimental &&
-       game::Opt().texture_packs && color_cfg->post_filter_power>0.f && rep_cap_>=1024){
+       game::Opt().texture_packs && color_cfg->post_filter_power>0.f){
         if(const auto* lut=sunset::FindPostLut(color_cfg->post_filter_name)){
             const auto path=color_cfg->resource_root/"textures"/lut->file;
-            static uint32_t validated=0;
-            static bool valid=false;
-            if(validated!=lut->hash){
-                validated=lut->hash;
+            if(post_lut_validated_!=lut->hash){
+                post_lut_validated_=lut->hash;
                 std::error_code ec;
                 const auto bytes=std::filesystem::file_size(path,ec);
                 std::array<uint8_t,128> h{};
                 std::ifstream in(path,std::ios::binary);
-                valid=!ec && in.read(reinterpret_cast<char*>(h.data()),h.size()) &&
+                post_lut_valid_=!ec && in.read(reinterpret_cast<char*>(h.data()),h.size()) &&
                     sunset::ValidPostLut(h,bytes);
                 LOGR("sunset: post LUT resource name=%s hash=%08X valid=%d",
-                     lut->name.data(),lut->hash,int(valid));
+                     lut->name.data(),lut->hash,int(post_lut_valid_));
             }
-            if(valid)color_cube=BindWorldMapProbe(lut->hash,path);
+            if(post_lut_valid_)color_cube=BindWorldMapProbe(lut->hash,path,true);
             if(gpu_failed_)return;
         }
     }
@@ -5379,6 +5379,7 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         if(!pipe){
             sunset_post=false;
             post_present_disabled_=true;
+            post=t && (filter || aa);
             LOGE("sunset: experimental present post unavailable; keeping original present");
         } else {
             static unsigned last=~0u;
