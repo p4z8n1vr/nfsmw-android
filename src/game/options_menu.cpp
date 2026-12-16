@@ -158,6 +158,15 @@ static_assert(kSectionCount <= kIconCount, "tools/option_icons.py draws an icon 
 // is REPLAY, after it (replay.cpp), where the menu has a slot left for it
 // EXIT is an icon of the main menu after ANDROID OPTIONS: it closes the app
 constexpr int kCinematic = kSectionCount, kReplay = kSectionCount + 1, kExit = kSectionCount + 2;
+// Separate from the host sections and their icon indices. The stock Controls
+// icon (category 5) opens our editable gameplay rows instead of its diagram.
+constexpr int kGameplaySection = kSectionCount + 3;
+constexpr uint32_t kStockControlsCategory = 5;
+constexpr uint32_t kStockControlsTexture = 0xA04A7B26;
+
+bool EditableSection(int section) {
+    return (section >= 0 && section < kAndroidSection) || section == kGameplaySection;
+}
 constexpr int IconOf(int section) {
     if (section == kCinematic) return kSectionCount + 1;  // the camera, after Tux
     if (section == kReplay) return kSectionCount + 2;     // the replay's, after the camera
@@ -171,9 +180,44 @@ constexpr int IconOf(int section) {
 static_assert(IconOf(kAndroidSection) < kIconCount, "tools/option_icons.py draws the Linux icon after the sections'");
 static_assert(IconOf(kExit) < kIconCount, "tools/option_icons.py draws the camera, the replay's, then the door, last");
 
+// Labels describe gameplay under the port's stock Xbox control layout.
+// Resolve the host actions by stable ID rather than assuming their array order.
+// Keep the same binding store as Android/Linux Options -> Controller so there
+// cannot be two competing physical-to-virtual mapping tables.
+const std::vector<Row>& GameplayRows() {
+    static const std::vector<Row> rows = [] {
+        struct Binding { const char* id; const char* label; };
+        constexpr Binding bindings[] = {
+            {"trigger_right", "ACCELERATE"},
+            {"trigger_left", "BRAKE / REVERSE"},
+            {"move_left", "STEER LEFT"},
+            {"move_right", "STEER RIGHT"},
+            {"button_a", "HANDBRAKE"},
+            {"button_b", "NITROUS"},
+            {"button_x", "SPEEDBREAKER"},
+            {"button_y", "LOOK BACK"},
+            {"button_black", "CHANGE CAMERA"},
+            {"look_up", "SHIFT UP"},
+            {"look_down", "SHIFT DOWN"},
+        };
+        size_t count = 0;
+        const input::Action* actions = input::PadActions(&count);
+        std::vector<Row> result;
+        for (const auto& binding : bindings)
+            for (size_t i = 0; i < count; ++i)
+                if (std::strcmp(actions[i].id, binding.id) == 0) {
+                    result.push_back({Kind::PadBind, int(i), binding.label});
+                    break;
+                }
+        return result;
+    }();
+    return rows;
+}
+
 // a section's rows, its pages' one after the other; a page after the first opens with its name when it has no
 // heading of its own
 const std::vector<Row>& SectionRows(int section) {
+    if (section == kGameplaySection) return GameplayRows();
     static std::vector<Row> rows[kSectionCount];
     static const std::vector<Row> none;
     if (section < 0 || section >= kSectionCount) return none;
@@ -207,20 +251,21 @@ std::string TitleCase(std::string text) {
 }
 
 std::string SectionTitle(int section) {
+    if (section == kGameplaySection) return TitleCase(app::Ui("CONTROLS"));
     if (section == kCinematic) return TitleCase(app::Ui("CINEMATIC MODE"));
     if (section == kReplay) return TitleCase(app::Ui("REPLAY"));
     if (section == kExit) return TitleCase(app::Ui("EXIT"));
     return TitleCase(app::Ui(kSections[section].name));
 }
 
-uint32_t Options() { return R32(R32(kFEDatabase) + 0x10); }
+uint32_t GuestOptionsAddress() { return R32(R32(kFEDatabase) + 0x10); }
 
 // the section the category opens, -1 for the game's own
 int CategorySection() {
-    uint32_t options = R32(kFEDatabase) ? Options() : 0;
+    uint32_t options = R32(kFEDatabase) ? GuestOptionsAddress() : 0;
     if (!options) return -1;
     int section = int(R32(options + kCategory)) - int(kFirstSection);
-    return section >= 0 && section < kSectionCount ? section : -1;
+    return (section >= 0 && section < kSectionCount) || section == kGameplaySection ? section : -1;
 }
 
 uint32_t Scratch() {
@@ -349,7 +394,7 @@ void IconReact(X86Context& ctx, uint8_t*) {
         CallThis(ctx, ctx.ecx, g_android_react, {R32(esp + 4), R32(esp + 8), R32(esp + 12), R32(esp + 16), R32(esp + 20)});
         if (R32(esp + 8) == kAccept) g_android_next = true;
     } else if (it != g_icons.end() && R32(esp + 8) == kAccept) {
-        W32(Options() + kCategory, kFirstSection + uint32_t(it->second));
+        W32(GuestOptionsAddress() + kCategory, kFirstSection + uint32_t(it->second));
     }
     ctx.esp = esp + 4 + 0x14;
 }
@@ -679,6 +724,8 @@ bool OpenRow(X86Context& ctx, uint32_t widget) {
         if (app::Capturing()) {
             g_waiting = widget;
             g_waiting_screen = g_window.screen;
+            if (g_window.section == kGameplaySection)
+                LOGI("controls: waiting for %s", row->label);
         } else {
             g_capture_kind = 0;
         }
@@ -809,8 +856,7 @@ std::vector<std::string> SectionValueState(int section) {
 }
 
 void SnapshotBindings(uint32_t screen, int section) {
-    g_section_snapshot_screen =
-        section >= 0 && section < kAndroidSection ? screen : 0;
+    g_section_snapshot_screen = EditableSection(section) ? screen : 0;
     g_section_snapshot_index = section;
     g_saved_section_values = SectionValueState(section);
     g_saved_graphics = GraphicsValues();
@@ -819,7 +865,7 @@ void SnapshotBindings(uint32_t screen, int section) {
     g_saved_keys.clear();
     g_saved_pad.clear();
 
-    if (section < 0 || section >= kSectionCount) return;
+    if (!EditableSection(section)) return;
 
     bool has_bindings = false;
     for (const Row& row : SectionRows(section))
@@ -891,9 +937,13 @@ void AddRows(X86Context& ctx, uint32_t screen, int section) {
     uint32_t package = R32(screen + kScreenPackage);
     uint32_t icon = FindObject(ctx, package, kHeaderIcon);
     if (icon && R32(icon + kObjectType) == kTypeImage) {
-        W32(icon + kImageTexture, kIconHashes + uint32_t(section));
+        W32(icon + kImageTexture, section == kGameplaySection
+            ? kStockControlsTexture : kIconHashes + uint32_t(section));
         W32(icon + kObjectFlags, R32(icon + kObjectFlags) | kImageDirty);
     }
+    if (section == kGameplaySection)
+        LOGI("controls: opened gameplay bindings (%zu actions, %zu visible)",
+             rows.size(), g_window.widgets.size());
     uint32_t title = FindObject(ctx, package, kHeaderTitle);
     // a plain string printed; another kind (5, the pause menu's) takes a language hash (0xEAB30: package, object,
     // hash), one of ours that SearchForString answers with the section's name (prompts.cpp)
@@ -1076,6 +1126,15 @@ void OptionsBindingFrame(X86Context& ctx) {
         if (cancel) app::rows::CancelBinding();
 
         if (cancel || !app::Capturing() || app::rows::PollBinding()) {
+            if (g_window.section == kGameplaySection && g_waiting_screen == g_window.screen) {
+                if (const Row* row = RowOf(g_waiting)) {
+                    if (cancel)
+                        LOGI("controls: capture cancelled [%s]", row->label);
+                    else
+                        LOGI("controls: final binding [%s] = %s", row->label,
+                             app::rows::Value(*row).c_str());
+                }
+            }
             g_waiting = 0;
             g_waiting_screen = 0;
             g_capture_kind = 0;
@@ -1188,6 +1247,21 @@ X86_FUNC(sub_0012A030) {
     ctx.eax = eax;
 }
 
+// The original Controls icon's React (vtable 0x3D4C88 + 4) sets category 5
+// on Accept. Let it run, then substitute our synthetic category before
+// UIOptionsMain::Notification dispatches the selected screen.
+X86_EXTERN_FUNC(__imp__sub_000DC520);
+X86_FUNC(sub_000DC520) {
+    const bool accept = kernel::R32(ctx.esp + 8) == kAccept;
+    __imp__sub_000DC520(ctx, base);
+    if (!accept || !kernel::R32(kFEDatabase)) return;
+    const uint32_t options = GuestOptionsAddress();
+    if (options && kernel::R32(options + kCategory) == kStockControlsCategory) {
+        W32(options + kCategory, kFirstSection + uint32_t(kGameplaySection));
+        LOGI("controls: stock Controls selected");
+    }
+}
+
 // UIOptionsMain::Notification(message, ...), thiscall: Accept's fade on our category opens the options screen, as on
 // the game's own (0x105029). The icon's React runs within it, so the category is read after
 X86_EXTERN_FUNC(__imp__sub_00104D40);
@@ -1268,6 +1342,11 @@ X86_EXTERN_FUNC(__imp__sub_000EB160);
 X86_FUNC(sub_000EB160) {
     int section = kernel::R32(ctx.esp) == kScreenBack ? CategorySection() : -1;
     if (section >= 0 && section < kAndroidSection) g_android_next = true;
+    if (section == kGameplaySection) {
+        // Return to the original Options icons, not Android/Linux Options.
+        g_android_next = false;
+        W32(GuestOptionsAddress() + kCategory, kStockControlsCategory);
+    }
     if (section >= 0 &&
         kernel::R32(ctx.esp) == kScreenBack) {
         g_section_snapshot_screen = 0;
@@ -1289,8 +1368,11 @@ X86_FUNC(sub_000DCF30) {
     if (CategorySection() < 0 || screen != g_window.screen)
         return __imp__sub_000DCF30(ctx, base);
 
-    if (RestoreBindingSnapshot(screen))
+    if (RestoreBindingSnapshot(screen)) {
+        if (CategorySection() == kGameplaySection)
+            LOGI("controls: discarded binding changes");
         FinishBindingDialog(ctx);
+    }
 
     // No arguments; the stock switch has no case for our categories.
     ctx.esp += 4;
@@ -1307,9 +1389,14 @@ X86_FUNC(sub_000E5350) {
 
     // Preserve the original custom-menu defaults policy:
     // reset the section's pages, but leave the touch layout alone.
-    for (int page : kSections[section].pages)
-        if (page != 1)
-            app::rows::Defaults(page);
+    if (section == kGameplaySection) {
+        app::rows::Defaults(4);  // controller only; do not reset keyboard/touch
+        LOGI("controls: restored controller defaults");
+    } else {
+        for (int page : kSections[section].pages)
+            if (page != 1)
+                app::rows::Defaults(page);
+    }
 
     // Do not replace the entry snapshot: Defaults can still be ignored.
     FinishBindingDialog(ctx);
@@ -1326,7 +1413,7 @@ X86_FUNC(sub_000DCE60) {
     const int section = CategorySection();
     const uint32_t screen = ctx.ecx;
 
-    if (section < 0 || section >= kAndroidSection ||
+    if (!EditableSection(section) ||
         screen != g_window.screen ||
         screen != g_section_snapshot_screen ||
         section != g_section_snapshot_index)
