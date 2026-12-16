@@ -1,4 +1,5 @@
 #include <tuple>
+#include <imgui.h>
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
 #include "app/app.h"
@@ -470,6 +471,44 @@ struct Window {
 };
 Window g_window;
 
+// FEng still owns focus and the save/default dialogs. The render thread
+// receives only copied text and indices, never guest pointers.
+struct ControlLine {
+    std::string name, cell[2];
+};
+struct ControlTable {
+    std::vector<ControlLine> lines;
+    int row = -1, column = 0;
+    bool waiting = false;
+};
+std::mutex g_table_mutex;
+ControlTable g_table;
+std::atomic<bool> g_table_visible{false};
+std::atomic<uint64_t> g_clear_request{0};
+bool g_table_dirty = true;
+int g_column = 0;
+constexpr float kTableLeft = -284, kTableRight = 284;
+constexpr float kTableTop = -145, kTableBottom = 163;
+constexpr float kBodyTop = -117, kBodyBottom = 136;
+constexpr float kFirstCell = -68, kSecondCell = 104;
+
+Row Slot(Row row, int column) {
+    if (column) {
+        size_t count = 0;
+        input::PadActions(&count);
+        row.id += int(count);
+    }
+    return row;
+}
+
+int HitCell(float x, float y, size_t n) {
+    if (x < kTableLeft || x >= kTableRight) return -1;
+    if (y >= kBodyBottom && y < kTableBottom && x >= 184) return -2;
+    if (y < kBodyTop || y >= kBodyBottom || !n) return -1;
+    int row = int((y - kBodyTop) * float(n) / (kBodyBottom - kBodyTop));
+    return row * 3 + (x < kFirstCell ? 0 : x < kSecondCell ? 1 : 2);
+}
+
 const std::vector<Row>& Rows() { return SectionRows(g_window.section); }
 
 // the row a widget of ours shows, nullptr for another
@@ -644,6 +683,11 @@ uint32_t PressedRow(X86Context& ctx, uint32_t& current) {
 // Left or Right on a row: its value stepped, its arrow blinked
 void Step(X86Context& ctx, uint32_t widget, uint32_t message) {
     const Row* r = RowOf(widget);
+    if (r && r->kind == Kind::PadBind && g_window.section == kGameplaySection) {
+        if (!app::Capturing() && !g_capture_request.load() && !g_clear_request.load())
+            g_column = message == kRight ? 1 : 0;
+        return;
+    }
     if (!r || r->kind != Kind::Value) return;
     app::rows::Value(*r, message == kLeft ? -1 : 1);
     CallThis(ctx, widget, R32(R32(widget) + kBlinkSlot), {message});
@@ -719,7 +763,9 @@ bool OpenRow(X86Context& ctx, uint32_t widget) {
         g_capture_kind = row->kind == Kind::Bind ? 1 : 2;
     }
 
-    app::rows::Activate(*row);
+    Row selected = g_window.section == kGameplaySection ? Slot(*row, g_column) : *row;
+    app::rows::Activate(selected);
+    g_table_dirty = true;
     if (IsBinding(row)) {
         if (app::Capturing()) {
             g_waiting = widget;
@@ -916,6 +962,9 @@ void AddRows(X86Context& ctx, uint32_t screen, int section) {
     g_capture_cancel = false;
     g_waiting_screen = 0;
     g_pending = 0;
+    g_column = 0;
+    g_table_dirty = true;
+    g_clear_request = 0;
     SnapshotBindings(screen, section);
     g_window = Window{screen, section, {}, 0};
     g_waiting = 0;
@@ -942,7 +991,7 @@ void AddRows(X86Context& ctx, uint32_t screen, int section) {
         W32(icon + kObjectFlags, R32(icon + kObjectFlags) | kImageDirty);
     }
     if (section == kGameplaySection)
-        LOGI("controls: opened gameplay bindings (%zu actions, %zu visible)",
+        LOGI("controls: opened gameplay bindings (%zu slots, %zu visible)",
              rows.size(), g_window.widgets.size());
     uint32_t title = FindObject(ctx, package, kHeaderTitle);
     // a plain string printed; another kind (5, the pause menu's) takes a language hash (0xEAB30: package, object,
@@ -999,6 +1048,7 @@ void FinishBindingDialog(X86Context& ctx) {
     g_pending = 0;
     g_tap_row = 0;
 
+    g_table_dirty = true;
     // Redrawing invokes guest functions; preserve the caller's context.
     const X86Context saved = ctx;
     RedrawAll(ctx);
@@ -1044,6 +1094,10 @@ bool OptionsMenuPad(int port, const input::Pad& pad) {
 
     const bool a = pad.analog[0] > 0x20;
     const bool b = pad.analog[1] > 0x20;
+    static bool held_x[4] = {};
+    const bool x = pad.analog[2] > 0x20;
+    const bool clear = x && !held_x[port];
+    held_x[port] = x;
     const int kind = g_capture_kind.load();
 
     if (kind || g_capture_drain.load() || g_capture_request.load()) {
@@ -1068,6 +1122,10 @@ bool OptionsMenuPad(int port, const input::Pad& pad) {
     }
 
     if (!target) return false;
+    if (g_table_visible.load() && x) {
+        if (clear && !a) g_clear_request = target;
+        return true;
+    }
     if (!a) {
         armed[port] = true;
         return false;
@@ -1081,11 +1139,56 @@ bool OptionsMenuPad(int port, const input::Pad& pad) {
     return true;
 }
 
+bool ControlsTableOwnsPoint(float x, float y) {
+    return g_table_visible.load() && x >= kTableLeft && x < kTableRight &&
+           y >= kTableTop && y < kTableBottom;
+}
+
+static void ClearCell(X86Context& ctx, uint32_t widget) {
+    const Row* row = RowOf(widget);
+    if (!row || app::Capturing()) return;
+    input::PadBind(size_t(Slot(*row, g_column).id), "unbound");
+    kernel::G<uint8_t>(widget + kWidgetChanged) = 1;
+    g_table_dirty = true;
+    RedrawAll(ctx);
+}
+
+static void TouchTable(X86Context& ctx, uint32_t current) {
+    float x, y;
+    FeFinger(x, y);
+    const bool down = FeMouseDown();
+    const int hit = HitCell(x, y, Rows().size());
+    static int start = -1;
+    if (down && !g_finger_was_down) start = hit;
+    const bool released = !down && g_finger_was_down;
+    g_finger_was_down = down;
+    if (!released || hit != start || hit == -1) return;
+    start = -1;
+    FeTakeAccept();
+    if (hit == -2) { ClearCell(ctx, current); return; }
+    const size_t row = size_t(hit / 3), visible = g_window.widgets.size();
+    if (!visible || row >= Rows().size()) return;
+    if (row < g_window.top || row >= g_window.top + visible) {
+        g_window.top = std::min(row, Rows().size() - visible);
+        RedrawAll(ctx);
+    }
+    const auto widget = g_window.widgets[row - g_window.top];
+    if (widget != current) CallThis(ctx, g_window.screen, kSetCurrent, {widget});
+    if (hit % 3) {
+        g_column = hit % 3 - 1;
+        OpenRow(ctx, widget);
+    }
+}
+
 void OptionsMenuTick(X86Context& ctx) {
     if (g_waiting || g_capture_drain.load() || g_capture_request.load())
         return;
     uint32_t current = 0, package = 0;
     if (!CaptureOwner(ctx, current, package)) return;
+    if (g_window.section == kGameplaySection) {
+        TouchTable(ctx, current);
+        return;
+    }
     FocusTouchedRow(ctx);
     TapRows(ctx);
 }
@@ -1109,6 +1212,11 @@ void OptionsBindingFrame(X86Context& ctx) {
     if (g_capture_drain.load() && (released || drain_frames > 120))
         g_capture_drain = false;
 
+    const bool table = owner && g_window.section == kGameplaySection;
+    const uint64_t clear = g_clear_request.exchange(0);
+    if (table && clear && clear == g_capture_target.load() && uint32_t(clear) == current &&
+        !g_waiting && !g_capture_drain.load() && !g_capture_request.load())
+        ClearCell(ctx, current);
     const uint64_t request = g_capture_request.load();
     if (request) {
         if (owner && IsBinding(RowOf(current)) &&
@@ -1132,7 +1240,7 @@ void OptionsBindingFrame(X86Context& ctx) {
                         LOGI("controls: capture cancelled [%s]", row->label);
                     else
                         LOGI("controls: final binding [%s] = %s", row->label,
-                             app::rows::Value(*row).c_str());
+                             app::rows::Value(Slot(*row, g_column)).c_str());
                 }
             }
             g_waiting = 0;
@@ -1141,10 +1249,32 @@ void OptionsBindingFrame(X86Context& ctx) {
             g_capture_drain = true;
             g_pending = 0;
             g_tap_row = 0;
+            g_table_dirty = true;
             if (owner) RedrawAll(ctx);
+        } else if (owner && input::TakePadConflict()) {
+            g_table_dirty = true;
+            Redraw(ctx, g_waiting);
         }
     }
 
+    const Row* selected = table ? RowOf(current) : nullptr;
+    if (selected) {
+        const auto& rows = Rows();
+        const bool refresh = g_table_dirty || !g_table_visible.load();
+        std::vector<ControlLine> lines;
+        if (refresh) {
+            for (const auto& row : rows)
+                lines.push_back({TitleCase(app::rows::Label(row)),
+                                 {app::rows::Value(row), app::rows::Value(Slot(row, 1))}});
+            g_table_dirty = false;
+        }
+        std::lock_guard lock(g_table_mutex);
+        if (refresh) g_table.lines = std::move(lines);
+        g_table.row = int(selected - rows.data());
+        g_table.column = g_column;
+        g_table.waiting = g_waiting != 0;
+    }
+    g_table_visible = selected != nullptr;
     const uint32_t target =
         owner && IsBinding(RowOf(current)) && !g_waiting &&
         !g_capture_drain.load() && !app::Capturing() ? current : 0;
@@ -1156,6 +1286,75 @@ void OptionsBindingFrame(X86Context& ctx) {
         if (!g_capture_epoch) ++g_capture_epoch;
         g_capture_target = target
             ? (uint64_t(g_capture_epoch) << 32) | target : 0;
+    }
+}
+
+// Mirror FeTouch's centered, 480-unit, letterboxed coordinate system.
+void DrawControlsTable() {
+    if (!g_table_visible.load()) return;
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const float scale = std::min(screen.y, screen.x / Aspect()) / 480.f;
+    if (scale <= 0) return;
+    auto* dl = ImGui::GetForegroundDrawList();
+    auto* font = ImGui::GetFont();
+    auto point = [&](float x, float y) {
+        return ImVec2(screen.x * .5f + x * scale, screen.y * .5f + y * scale);
+    };
+    auto rect = [&](float l, float t, float r, float b, ImU32 c) {
+        dl->AddRectFilled(point(l, t), point(r, b), c);
+    };
+    auto text = [&](float l, float r, float y, float h, ImU32 c, const char* str, bool center = true) {
+        float size = h * scale;
+        auto dim = font->CalcTextSizeA(size, 100000.f, 0, str);
+        if (dim.x > (r - l) * scale) {
+            size *= (r - l) * scale / dim.x;
+            dim = font->CalcTextSizeA(size, 100000.f, 0, str);
+        }
+        ImVec2 pos = point(center ? (l + r) * .5f : l, y);
+        if (center) pos.x -= dim.x * .5f;
+        pos.y -= dim.y * .5f;
+        dl->AddText(font, size, pos, c, str);
+    };
+    std::lock_guard lock(g_table_mutex);
+    const auto& t = g_table;
+    if (t.lines.empty()) return;
+    const auto gold = IM_COL32(246, 187, 72, 255);
+    const auto white = IM_COL32(249, 248, 240, 255);
+    const auto muted = IM_COL32(196, 194, 174, 255);
+    const auto panel = IM_COL32(10, 10, 11, 255);
+    rect(kTableLeft, kTableTop, kTableRight, kTableBottom, panel);
+    rect(kTableLeft, kTableTop, kTableRight, kBodyTop, IM_COL32(29,29,30,255));
+    for (int x = -284; x < 260; x += 11)
+        dl->AddLine(point(float(x), kBodyTop), point(float(x + 26), kTableTop),
+                    IM_COL32(39,39,40,255), 4 * scale);
+    text(-272,-73,-131,15,muted,"Action",false);
+    text(kFirstCell,kSecondCell,-131,15,t.column == 0 ? gold : muted,"Primary");
+    text(kSecondCell,276,-131,15,t.column == 1 ? gold : muted,"Secondary");
+    const float height = (kBodyBottom - kBodyTop) / float(t.lines.size());
+    for (int i = 0; i < int(t.lines.size()); ++i) {
+        const auto& line = t.lines[i];
+        float y = kBodyTop + i * height;
+        bool active = t.row == i;
+        if (active) {
+            rect(-284,y+1,280,y+height-1,IM_COL32(46,35,19,255));
+            rect(-284,y+1,-281,y+height-1,gold);
+        }
+        text(-272,-73,y+height*.5f,15,active ? gold : white,line.name.c_str(),false);
+        for (int col = 0; col < 2; ++col) {
+            const float l = col ? kSecondCell : kFirstCell, r = col ? 276 : kSecondCell;
+            const bool focus = active && col == t.column;
+            rect(l+1,y+1,r-1,y+height-1,focus ? IM_COL32(125,78,20,255) : IM_COL32(40,40,42,255));
+            const auto& v = line.cell[col];
+            const bool empty = v == "-" || v == "UNBOUND";
+            text(l+5,r-5,y+height*.5f,14.5f,empty ? muted : white,empty ? "---" : v.c_str());
+        }
+    }
+    rect(-284,136,284,137,IM_COL32(83,78,65,255));
+    text(-272,177,149,13,muted,t.waiting ? "Release, then press an input" :
+         "Left / Right: select     A: assign",false);
+    if (!t.waiting) {
+        rect(184,139,275,160,IM_COL32(53,49,40,255));
+        text(184,275,149,13,gold,"X  Clear");
     }
 }
 
@@ -1343,6 +1542,7 @@ X86_FUNC(sub_000EB160) {
     int section = kernel::R32(ctx.esp) == kScreenBack ? CategorySection() : -1;
     if (section >= 0 && section < kAndroidSection) g_android_next = true;
     if (section == kGameplaySection) {
+        g_table_visible = false;
         // Return to the original Options icons, not Android/Linux Options.
         g_android_next = false;
         W32(GuestOptionsAddress() + kCategory, kStockControlsCategory);

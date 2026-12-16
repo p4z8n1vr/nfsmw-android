@@ -82,7 +82,13 @@ struct Source {
     int index = 0;
     int dir = 0;  // a hat's SDL_HAT_ bit, an axis's side +1 or -1
 };
-using PadBinds = std::array<Source, kPadCount>;
+// The first bank may inherit SDL defaults. Empty secondary slots never do.
+using PadBinds = std::array<Source, 2 * kPadCount>;
+std::string BindingKey(size_t slot) {
+    std::string key = kPadActions[slot % kPadCount].action.id;
+    if (slot >= kPadCount) key += "_secondary";
+    return key;
+}
 std::mutex g_pad_bind_lock;
 PadBinds g_pad_binds;
 std::atomic<bool> g_pad_menu_mode{true};
@@ -94,6 +100,8 @@ struct HatDir {
 constexpr HatDir kHatDirs[] = {{SDL_HAT_UP, "up"}, {SDL_HAT_DOWN, "down"}, {SDL_HAT_LEFT, "left"}, {SDL_HAT_RIGHT, "right"}};
 
 Source ParseSource(const std::string& text) {
+    for (int code = kFirstStick; code < int(kPadCount); ++code)
+        if (text == "stick " + std::to_string(code)) return Source{'s', code};
     if (text == "trigger left") return Source{'t', 5};
     if (text == "trigger right") return Source{'t', 4};
     Source s;
@@ -111,6 +119,7 @@ Source ParseSource(const std::string& text) {
 }
 
 std::string SourceText(const Source& s) {
+    if (s.kind == 's') return "stick " + std::to_string(s.index);
     if (s.kind == 't')
         return s.index == 5 ? "trigger left" : "trigger right";
     if (s.kind == 'u') return "unbound";
@@ -433,6 +442,14 @@ float LogicalTriggerValue(SDL_Gamepad* pad, int code, bool loose) {
     return std::clamp(value, 0.0f, 1.0f);
 }
 
+// Read a logical half-axis before clearing its old destination. SDL and
+// Android loose input have already been converted to Xbox Y-up coordinates.
+float StickSide(const Pad& p, int code) {
+    const int axis = code < 18 ? p.ly : code < 20 ? p.lx : code < 22 ? p.ry : p.rx;
+    const bool positive = code == 16 || code == 19 || code == 20 || code == 23;
+    return std::clamp(float(positive ? axis : -axis) / 32767.f, 0.f, 1.f);
+}
+
 // Called while g_lock is held, after default SDL/loose inputs are merged.
 void ApplyBinds(SDL_Gamepad* pad, Pad& p,
                 const PadBinds& binds, bool loose) {
@@ -440,6 +457,7 @@ void ApplyBinds(SDL_Gamepad* pad, Pad& p,
     SDL_GamepadBinding** list =
         pad ? SDL_GetGamepadBindings(pad, &count) : nullptr;
 
+    const Pad physical = p;
     // An override removes the destination's old default input.
     for (size_t a = 0; a < kPadCount; ++a)
         if (binds[a].kind) Clear(p, kPadActions[a].code);
@@ -447,7 +465,7 @@ void ApplyBinds(SDL_Gamepad* pad, Pad& p,
     // A claimed physical input stops pressing its original action.
     for (const Source& source : binds) {
         if (!source.kind || source.kind == 'u') continue;
-        if (source.kind == 't') {
+        if (source.kind == 't' || source.kind == 's') {
             Clear(p, source.index);
         } else if (source.kind == 'k') {
             if (loose) Clear(p, LooseCode(source));
@@ -462,10 +480,14 @@ void ApplyBinds(SDL_Gamepad* pad, Pad& p,
     SDL_Joystick* joy = pad ? SDL_GetGamepadJoystick(pad) : nullptr;
     float directions[8] = {};
     std::lock_guard loose_lock(g_loose_lock);
-    for (size_t a = 0; a < kPadCount; ++a) {
+    for (size_t a = 0; a < binds.size(); ++a) {
         const Source& source = binds[a];
         float value = 0;
-        if (source.kind == 't') {
+        if (source.kind == 's') {
+            const float side = StickSide(physical, source.index);
+            // Ignore small stick drift on pedals, retaining proportional travel.
+            value = side >= 0.999f ? 1.f : std::max(0.f, (side - 0.08f) / 0.92f);
+        } else if (source.kind == 't') {
             value = LogicalTriggerValue(pad, source.index, loose);
         } else if (source.kind == 'k') {
             if (loose && source.index >= 0 &&
@@ -475,7 +497,16 @@ void ApplyBinds(SDL_Gamepad* pad, Pad& p,
                           source.kind == 'h' || source.kind == 'a')) {
             value = Value(joy, source);
         }
-        Press(p, directions, kPadActions[a].code, value);
+        Press(p, directions, kPadActions[a % kPadCount].code, value);
+    }
+    // Merge only touched axes, preserving the exact default report otherwise.
+    for (int code = kFirstStick; code < int(kPadCount); code += 2) {
+        const int i = code - kFirstStick;
+        if (!directions[i] && !directions[i + 1]) continue;
+        for (int side : {code, code + 1}) {
+            Press(p, directions, side, StickSide(p, side));
+            Clear(p, side);
+        }
     }
     PressSticks(p, directions);
 }
@@ -597,6 +628,7 @@ std::string KeyName(int code) {
 
 // an input's name: what the first controller's mapping makes it, else its number; under g_lock
 std::string SourceName(const Source& s) {
+    if (s.kind == 's') return kCodeNames[s.index];
     if (s.kind == 't') return s.index == 5 ? "L2" : "R2";
     if (s.kind == 'u') return "UNBOUND";
     if (s.kind == 'k') return KeyName(s.index);
@@ -635,85 +667,81 @@ const Action* PadActions(size_t* count) {
 }
 
 std::string PadBinding(size_t action) {
-    if (action >= kPadCount) return {};
+    if (action >= 2 * kPadCount) return {};
     Source s = PadBindsNow()[action];
     if (!s.kind) return {};
     std::lock_guard lock(g_lock);
     return SourceName(s);
 }
 
-void PadBind(size_t action, const std::string& source) {
-    if (action >= kPadCount) return;
+// Caller holds g_lock. Compare raw inputs and all of their SDL/Android
+// aliases, including implicit default owners and opposite stick directions.
+using Codes = std::bitset<kPadCount>;
+Codes MappedCodes(const Source& source) {
+    Codes codes;
+    if (source.kind == 's' || source.kind == 't') codes.set(source.index);
+    if (int code = LooseCode(source); code >= 0) codes.set(code);
+    if (source.kind == 'b' || source.kind == 'a' || source.kind == 'h') {
+        for (SDL_Gamepad* pad : g_pads) {
+            if (!pad) continue;
+            int n = 0;
+            auto list = SDL_GetGamepadBindings(pad, &n);
+            for (int i = 0; list && i < n; ++i) {
+                if (!Matches(*list[i], source)) continue;
+                int code = OutputCode(*list[i], source);
+                if (code >= 0) codes.set(code);
+            }
+            SDL_free(list);
+        }
+    }
+    return codes;
+}
+
+static std::atomic<bool> g_pad_conflict{false};
+bool TakePadConflict() { return g_pad_conflict.exchange(false); }
+
+bool PadBind(size_t action, const std::string& source) {
+    if (action >= 2 * kPadCount) return false;
+    const bool secondary = action >= kPadCount;
     Source wanted = ParseSource(source);
-    if (!source.empty() && !wanted.kind) return;
-
+    if (!source.empty() && !wanted.kind) return false;
+    if (secondary && wanted.kind == 'u') wanted = {};
     {
-        // Same lock order as ApplyBinds: controller state before binds.
         std::lock_guard input_lock(g_lock);
-
         const int trigger = LogicalTriggerCode(wanted);
-        if (trigger >= 0)
-            wanted = Source{'t', trigger};
-
-        std::array<bool, kPadCount> displaced{};
-        const int default_code =
-            wanted.kind == 't' ? wanted.index : LooseCode(wanted);
-
-        for (size_t a = 0; a < kPadCount; ++a)
-            displaced[a] = kPadActions[a].code == default_code;
-
-        if (wanted.kind == 'b' || wanted.kind == 'h' ||
-            wanted.kind == 'a') {
-            for (SDL_Gamepad* pad : g_pads) {
-                if (!pad) continue;
-                int count = 0;
-                SDL_GamepadBinding** list =
-                    SDL_GetGamepadBindings(pad, &count);
-
-                for (int i = 0; list && i < count; ++i) {
-                    if (!Matches(*list[i], wanted)) continue;
-                    const int code = OutputCode(*list[i], wanted);
-                    for (size_t a = 0; a < kPadCount; ++a)
-                        if (kPadActions[a].code == code)
-                            displaced[a] = true;
-                }
-                SDL_free(list);
-            }
-        }
-
+        if (trigger >= 0) wanted = Source{'t', trigger};
+        Codes requested = MappedCodes(wanted);
+        if (!secondary && !wanted.kind) requested.set(kPadActions[action].code);
         std::lock_guard bind_lock(g_pad_bind_lock);
-        if (wanted.kind && wanted.kind != 'u') {
-            for (size_t a = 0; a < kPadCount; ++a) {
-                if (a == action) continue;
-                const Source& previous = g_pad_binds[a];
-
-                const bool same_raw =
-                    previous.kind == wanted.kind &&
-                    previous.index == wanted.index &&
-                    previous.dir == wanted.dir;
-
-                const bool same_trigger =
-                    wanted.kind == 't' &&
-                    LogicalTriggerCode(previous) == wanted.index;
-
-                if (same_raw || same_trigger ||
-                    (!previous.kind && displaced[a]))
-                    g_pad_binds[a] = Source{'u'};
+        auto next = g_pad_binds;
+        for (size_t i = 0; i < next.size(); ++i) {
+            if (i == action) continue;
+            const Source& old = next[i];
+            if (old.kind == 'u' || (!old.kind && i >= kPadCount)) continue;
+            Codes occupied = MappedCodes(old);
+            if (!old.kind) occupied.set(kPadActions[i].code);
+            const bool raw = wanted.kind && wanted.kind == old.kind &&
+                             wanted.index == old.index && wanted.dir == old.dir;
+            if (!raw && (requested & occupied).none()) continue;
+            // Reject conflicts involving either secondary slot atomically.
+            // Keep the original move behaviour between primary assignments.
+            if (secondary || i >= kPadCount) {
+                g_pad_conflict = true;
+                return false;
             }
+            next[i] = Source{'u'};
         }
-
-        g_pad_binds[action] = wanted;
-
+        next[action] = wanted;
+        g_pad_binds = next;
         auto& saved = game::Opt().pad;
-        for (size_t a = 0; a < kPadCount; ++a) {
-            const char* id = kPadActions[a].action.id;
-            if (g_pad_binds[a].kind)
-                saved[id] = SourceText(g_pad_binds[a]);
-            else
-                saved.erase(id);
+        for (size_t i = 0; i < next.size(); ++i) {
+            const auto key = BindingKey(i);
+            if (next[i].kind) saved[key] = SourceText(next[i]);
+            else saved.erase(key);
         }
     }
     app::Save();
+    return true;
 }
 
 void ResetPadBindings() {
@@ -725,8 +753,8 @@ void ResetPadBindings() {
 void LoadPadBindings() {
     std::lock_guard lock(g_pad_bind_lock);
     const auto& saved = game::Opt().pad;
-    for (size_t i = 0; i < kPadCount; i++) {
-        auto it = saved.find(kPadActions[i].action.id);
+    for (size_t i = 0; i < g_pad_binds.size(); i++) {
+        auto it = saved.find(BindingKey(i));
         g_pad_binds[i] = it != saved.end() ? ParseSource(it->second) : Source{};
     }
 }
@@ -765,6 +793,11 @@ std::string PressedPadInput() {
                 if (SDL_GetJoystickHat(joy, i) & d.bit)
                     return SourceText({'h', i, d.bit});
 
+        Pad sticks;
+        Read(pad, sticks);
+        for (int code = kFirstStick; code < int(kPadCount); ++code)
+            if (StickSide(sticks, code) > 0.61f) return SourceText({'s', code});
+
         for (int i = 0; i < SDL_GetNumJoystickAxes(joy); ++i) {
             Sint16 rest = 0;
             SDL_GetJoystickAxisInitialState(joy, i, &rest);
@@ -777,6 +810,15 @@ std::string PressedPadInput() {
         }
     }
 
+    if (g_loose.seen) {
+        Pad sticks;
+        sticks.lx = Axis(g_loose.lx);
+        sticks.ly = Axis(-g_loose.ly);
+        sticks.rx = Axis(g_loose.rx);
+        sticks.ry = Axis(-g_loose.ry);
+        for (int code = kFirstStick; code < int(kPadCount); ++code)
+            if (StickSide(sticks, code) > 0.61f) return SourceText({'s', code});
+    }
     for (int code = 0; code < kLooseCodes; ++code)
         if (g_loose.keys[size_t(code)])
             return SourceText({'k', code});

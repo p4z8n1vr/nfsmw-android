@@ -32,6 +32,7 @@ uint32_t HostThunk(X86Func* fn);  // sdk/runtime/cpu/dispatch.cpp
 
 namespace game {
 
+bool ControlsTableOwnsPoint(float x, float y);
 void OptionsMenuTick(X86Context& ctx);  // options_menu.cpp
 
 namespace {
@@ -115,11 +116,13 @@ void GetMouseInfo(X86Context& ctx, uint8_t*) {
     if (hold > 0) hold--;
     if (down) stay = kStayUpdates;
     else if (stay > 0) stay--;
-    bool here = down || stay > 0;
+    const bool table = ControlsTableOwnsPoint(float(g_x.load()), float(g_y.load()));
+    if (table) g_accept_button = 0;
+    bool here = !table && (down || stay > 0);
     kernel::W16(info, uint16_t(here ? int16_t(g_x.load()) : kAway));
     kernel::W16(info + 2, uint16_t(here ? int16_t(g_y.load()) : kAway));
     kernel::W16(info + 4, 0);
-    kernel::W16(info + 6, down ? 1 : 0);  // FEMouse_Left
+    kernel::W16(info + 6, down && !table ? 1 : 0);  // FEMouse_Left
     OptionsMenuTick(ctx);
     kernel::Return(ctx, 0, 1);
 }
