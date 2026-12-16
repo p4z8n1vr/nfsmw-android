@@ -483,7 +483,10 @@ struct ControlTable {
 };
 std::mutex g_table_mutex;
 ControlTable g_table;
+// Rendering starts during setup. Input stays disabled until FEng owns focus.
 std::atomic<bool> g_table_visible{false};
+std::atomic<bool> g_table_interactive{false};
+bool g_table_opening = false;  // game thread only
 std::atomic<uint64_t> g_clear_request{0};
 bool g_table_dirty = true;
 int g_column = 0;
@@ -572,7 +575,11 @@ void WidgetPosition(X86Context& ctx, uint8_t*) {
 void WidgetDraw(X86Context& ctx, uint8_t*) {
     uint32_t widget = ctx.ecx;
     if (const Row* r = RowOf(widget)) {
-        std::string label = app::rows::Label(*r), value = app::rows::Value(*r);
+        // Keep the native focus widgets but never paint the single-column
+        // strings behind the grid, including during the package fade.
+        const bool grid = g_window.section == kGameplaySection;
+        std::string label = grid ? "" : app::rows::Label(*r);
+        std::string value = grid ? "" : app::rows::Value(*r);
         bool names = r->kind == Kind::Info || r->kind == Kind::Bind || r->kind == Kind::PadBind;
         Print(ctx, R32(widget + kWidgetTitle), r->kind == Kind::Heading ? label : TitleCase(label));
         Print(ctx, R32(widget + kWidgetValue), names ? value : TitleCase(value));
@@ -944,7 +951,32 @@ bool SectionUnchanged(uint32_t screen, int section) {
     return SectionValueState(section) == g_saved_section_values;
 }
 
+void HideControlsGrid() {
+    g_table_opening = false;
+    g_table_interactive = false;
+    g_table_visible = false;
+}
+
+void PublishControlsGrid(const Row* selected) {
+    const auto& rows = Rows();
+    const bool refresh = g_table_dirty || !g_table_visible.load();
+    std::vector<ControlLine> lines;
+    if (refresh) {
+        for (const auto& row : rows)
+            lines.push_back({TitleCase(app::rows::Label(row)),
+                             {app::rows::Value(row), app::rows::Value(Slot(row, 1))}});
+        g_table_dirty = false;
+    }
+    std::lock_guard lock(g_table_mutex);
+    if (refresh) g_table.lines = std::move(lines);
+    g_table.row = int(selected - rows.data());
+    g_table.column = g_column;
+    g_table.waiting = g_waiting != 0;
+    g_table_visible = true;
+}
+
 void AddRows(X86Context& ctx, uint32_t screen, int section) {
+    HideControlsGrid();
     if (!g_widget_vtable) {
         g_widget_vtable = mem::AllocSystem(kVtableSlots * 4);
         for (uint32_t i = 0; i < kVtableSlots; i++) W32(g_widget_vtable + i * 4, R32(kToggleVtable + i * 4));
@@ -970,6 +1002,12 @@ void AddRows(X86Context& ctx, uint32_t screen, int section) {
     g_waiting = 0;
     g_tap_row = 0;  // a finger still down from the screen before: its row is not this screen's
     const std::vector<Row>& rows = Rows();
+    // Publish the complete first frame before kAddWidget draws any rows.
+    // The first focused widget will replace the provisional selection.
+    if (section == kGameplaySection && !rows.empty()) {
+        g_table_opening = true;
+        PublishControlsGrid(&rows.front());
+    }
     size_t visible = std::max<uint32_t>(R32(screen + kScreenVisible), 1);
     while (g_window.widgets.size() < rows.size() && g_window.widgets.size() < visible &&
            RowSlot(ctx, screen, R32(screen + kScreenCount))) {
@@ -982,6 +1020,7 @@ void AddRows(X86Context& ctx, uint32_t screen, int section) {
         CallThis(ctx, screen, kAddWidget, {widget, 1});
         if (Selectable(r)) SetCursorState(ctx, widget);  // its objects found: the arrows off until the cursor comes
     }
+    if (g_table_opening && g_window.widgets.empty()) HideControlsGrid();
     // the header: the section's icon and name
     uint32_t package = R32(screen + kScreenPackage);
     uint32_t icon = FindObject(ctx, package, kHeaderIcon);
@@ -1122,7 +1161,7 @@ bool OptionsMenuPad(int port, const input::Pad& pad) {
     }
 
     if (!target) return false;
-    if (g_table_visible.load() && x) {
+    if (g_table_interactive.load() && x) {
         if (clear && !a) g_clear_request = target;
         return true;
     }
@@ -1140,7 +1179,7 @@ bool OptionsMenuPad(int port, const input::Pad& pad) {
 }
 
 bool ControlsTableOwnsPoint(float x, float y) {
-    return g_table_visible.load() && x >= kTableLeft && x < kTableRight &&
+    return g_table_interactive.load() && x >= kTableLeft && x < kTableRight &&
            y >= kTableTop && y < kTableBottom;
 }
 
@@ -1259,22 +1298,13 @@ void OptionsBindingFrame(X86Context& ctx) {
 
     const Row* selected = table ? RowOf(current) : nullptr;
     if (selected) {
-        const auto& rows = Rows();
-        const bool refresh = g_table_dirty || !g_table_visible.load();
-        std::vector<ControlLine> lines;
-        if (refresh) {
-            for (const auto& row : rows)
-                lines.push_back({TitleCase(app::rows::Label(row)),
-                                 {app::rows::Value(row), app::rows::Value(Slot(row, 1))}});
-            g_table_dirty = false;
-        }
-        std::lock_guard lock(g_table_mutex);
-        if (refresh) g_table.lines = std::move(lines);
-        g_table.row = int(selected - rows.data());
-        g_table.column = g_column;
-        g_table.waiting = g_waiting != 0;
+        g_table_opening = false;
+        PublishControlsGrid(selected);
+    } else if (g_table_visible.load() && (!g_table_opening || CategorySection() != kGameplaySection)) {
+        // Once focused, let modal dialogs cover the grid as usual.
+        HideControlsGrid();
     }
-    g_table_visible = selected != nullptr;
+    g_table_interactive = selected != nullptr;
     const uint32_t target =
         owner && IsBinding(RowOf(current)) && !g_waiting &&
         !g_capture_drain.load() && !app::Capturing() ? current : 0;
@@ -1542,7 +1572,7 @@ X86_FUNC(sub_000EB160) {
     int section = kernel::R32(ctx.esp) == kScreenBack ? CategorySection() : -1;
     if (section >= 0 && section < kAndroidSection) g_android_next = true;
     if (section == kGameplaySection) {
-        g_table_visible = false;
+        HideControlsGrid();
         // Return to the original Options icons, not Android/Linux Options.
         g_android_next = false;
         W32(GuestOptionsAddress() + kCategory, kStockControlsCategory);
