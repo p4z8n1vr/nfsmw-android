@@ -14,7 +14,7 @@ set "VSWHERE=%PF86%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "TOOLS=%CD%\out\build\android-tools"
 if not defined ANDROID_HOME set "ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk"
 set "NDK=%ANDROID_HOME%\ndk\30.0.16248370"
-set "SDKCMAKE=%ANDROID_HOME%\cmake\3.31.6\bin"
+if not defined SDKCMAKE set "SDKCMAKE=%ProgramFiles%\CMake\bin"
 
 rem ---------------------------------------------------------------- tools
 echo [1/5] Tools
@@ -74,9 +74,10 @@ call gradlew.bat assembleRelease %GRADLE_ARGS% || goto :fail
 
 echo.
 echo   %GAME_TITLE% for Android built.
-echo   app\build\outputs\apk\release\app-release.apk
-echo.
-echo   Install it with: adb install -r app\build\outputs\apk\release\app-release.apk
+for %%F in (app\build\outputs\apk\release\Most-Wanted_v*_release.apk) do (
+    echo   %%F
+    echo   Install it with: adb install -r "%%F"
+)
 echo   Then copy the game files to the phone, see README.md.
 echo.
 if not defined CI pause
@@ -84,7 +85,7 @@ exit /b 0
 
 :nosdk
 echo       The Android SDK was not found complete. Install Android Studio, then in its SDK Manager:
-echo       Android SDK Platform 37.2, NDK 30.0.16248370 and CMake 3.31.6.
+echo       Android SDK Platform 37.2, NDK 30.0.16248370 and install CMake 4.5.1 separately (SDKCMAKE points to its bin folder).
 goto :fail
 
 :nogame
