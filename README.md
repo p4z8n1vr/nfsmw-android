@@ -1,6 +1,6 @@
 # Need for Speed: Most Wanted for Android
 
-An unofficial native Android port of *Need for Speed: Most Wanted – Black Edition* (2005) for the original Xbox. Play with touch controls, a gamepad or a keyboard, and adjust graphics settings for your device.
+An unofficial native Android port of *Need for Speed: Most Wanted – Black Edition* (2005) for the original Xbox. This version adds in-game gamepad remapping and support for additional graphics mods.
 
 > [!IMPORTANT]
 > You need your own copy of the **US Xbox Black Edition**. Game files and optional mods are distributed separately by their respective rights holders.
@@ -45,21 +45,27 @@ The loader supports compatible add-on cars, replacement cars and texture packs, 
 
 ## Credits
 
-- [XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp) by **TGP482**: Static recompiler and portable Xbox kernel, XDK and Direct3D 8 runtime.
-- [Black-Android](https://github.com/RanggaCasper/Black-Android) and [ShaolinMonks-Android](https://github.com/RanggaCasper/ShaolinMonks-Android) by **RanggaCasper**: Android host and renderer foundations.
-- **Zukiru**: HDR screen filter.
-- [bagasromadon](https://github.com/bagasromadon): Button design.
-- [SDL](https://github.com/libsdl-org/SDL), [glslang](https://github.com/KhronosGroup/glslang), [toml++](https://github.com/marzer/tomlplusplus), [Dear ImGui](https://github.com/ocornut/imgui) and [yaml-cpp](https://github.com/jbeder/yaml-cpp): Supporting libraries.
-- [xemu](https://github.com/xemu-project/xemu) and [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded): Xbox hardware and API references used by XboxXBE-Recomp.
-- [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/), [XZ for Java](https://tukaani.org/xz/java.html) and [libarchive for Android](https://github.com/zhanghai/libarchive-android): Archive handling.
+- **[RanggaCasper](https://github.com/RanggaCasper)** and contributors developed [MostWanted-Android](https://github.com/RanggaCasper/MostWanted-Android), the original port this project builds on. [Black-Android](https://github.com/RanggaCasper/Black-Android) and [ShaolinMonks-Android](https://github.com/RanggaCasper/ShaolinMonks-Android) provided the foundations for the Android host and renderer.
+- [XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp) by **TGP482** — Static recompiler and portable Xbox kernel, XDK and Direct3D 8 runtime.
+- **Zukiru** — HDR screen filter.
+- [bagasromadon](https://github.com/bagasromadon) — Button design.
+- [SDL](https://github.com/libsdl-org/SDL), [glslang](https://github.com/KhronosGroup/glslang), [toml++](https://github.com/marzer/tomlplusplus), [Dear ImGui](https://github.com/ocornut/imgui) and [yaml-cpp](https://github.com/jbeder/yaml-cpp) — Supporting libraries.
+- [xemu](https://github.com/xemu-project/xemu) and [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) — Xbox hardware and API references used by XboxXBE-Recomp.
+- [Apache Commons Compress](https://commons.apache.org/proper/commons-compress/), [XZ for Java](https://tukaani.org/xz/java.html) and [libarchive for Android](https://github.com/zhanghai/libarchive-android) — Archive handling.
 - The add-on car authors at [NFSAddons](https://nfsaddons.com/).
-- **ARCHIE**: Original NFSMW SunSet mod; thanks also to CiPHER, Toru and the original mod's testers.
+- **ARCHIE** — Original NFSMW SunSet mod. Thanks also to CiPHER, Toru and the original mod's testers.
 - The original **NFSMW ReTex** authors and contributors.
-- [TexWizard](https://github.com/R-033/texwizard): Original PC texture replacement tooling and format reference.
+- [TexWizard](https://github.com/R-033/texwizard) — Original PC texture replacement tooling and format reference.
 
-## License and disclaimer
+## License
 
-The source code is licensed under the [GNU General Public License v3.0](LICENSE). The vendored SDK retains its [MIT license](sdk/LICENSE), and third-party libraries retain their respective licenses.
+This project is distributed under the [GNU General Public License v3.0](LICENSE).
+
+Modifications © 2026 p4z8n1vr. This revision was updated on December 18, 2026.
+
+The XboxXBE-Recomp SDK retains its [MIT license](sdk/LICENSE). Third-party libraries retain their respective licenses.
+
+## Disclaimer
 
 The game, its assets and the original third-party mods remain the property of their respective rights holders and are not licensed by this repository's source code license. Obtain mod files directly from their authors and respect their distribution terms.
 
