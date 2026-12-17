@@ -697,9 +697,6 @@ Codes MappedCodes(const Source& source) {
     return codes;
 }
 
-static std::atomic<bool> g_pad_conflict{false};
-bool TakePadConflict() { return g_pad_conflict.exchange(false); }
-
 bool PadBind(size_t action, const std::string& source) {
     if (action >= 2 * kPadCount) return false;
     const bool secondary = action >= kPadCount;
@@ -712,24 +709,28 @@ bool PadBind(size_t action, const std::string& source) {
         if (trigger >= 0) wanted = Source{'t', trigger};
         Codes requested = MappedCodes(wanted);
         if (!secondary && !wanted.kind) requested.set(kPadActions[action].code);
+        // Vertical left stick and horizontal right stick are available as
+        // sources. Their implicit passthrough is not a gameplay assignment.
+        const auto spareDirection = [](int code) {
+            return code == 16 || code == 17 || code == 22 || code == 23;
+        };
         std::lock_guard bind_lock(g_pad_bind_lock);
         auto next = g_pad_binds;
         for (size_t i = 0; i < next.size(); ++i) {
             if (i == action) continue;
             const Source& old = next[i];
             if (old.kind == 'u' || (!old.kind && i >= kPadCount)) continue;
+            // ApplyBinds already suppresses the original output while claimed.
+            // Do not write "unbound" for it: clearing the slot restores passthrough.
+            if (!old.kind && spareDirection(kPadActions[i].code)) continue;
             Codes occupied = MappedCodes(old);
             if (!old.kind) occupied.set(kPadActions[i].code);
             const bool raw = wanted.kind && wanted.kind == old.kind &&
                              wanted.index == old.index && wanted.dir == old.dir;
             if (!raw && (requested & occupied).none()) continue;
-            // Reject conflicts involving either secondary slot atomically.
-            // Keep the original move behaviour between primary assignments.
-            if (secondary || i >= kPadCount) {
-                g_pad_conflict = true;
-                return false;
-            }
-            next[i] = Source{'u'};
+            // Move, never swap. A cleared primary must suppress its SDL
+            // default. Secondary slots have no default and can be erased.
+            next[i] = i < kPadCount ? Source{'u'} : Source{};
         }
         next[action] = wanted;
         g_pad_binds = next;

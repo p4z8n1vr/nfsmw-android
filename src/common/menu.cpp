@@ -588,7 +588,6 @@ int g_capture_done = 0;  // frame of the last bind, the key that bound must not 
 // or kPadCaptureMs with no press cancels, for a player with the controller alone
 std::atomic<int> g_pad_capture{-1};
 bool g_pad_capture_armed = false;
-bool g_pad_retry = false;
 std::chrono::steady_clock::time_point g_pad_capture_since;
 constexpr std::chrono::seconds kPadCaptureTimeout{5};
 // the panel shows the cheats alone; the settings are the game's own options menu (src/game/options_menu.cpp)
@@ -1004,7 +1003,7 @@ std::string rows::Value(const Row& r, int step) {
             return text;
         }
         case Kind::PadBind: {
-            if (g_pad_capture == r.id) return Ui(g_pad_retry ? "IN USE - RETRY" : "PRESS A BUTTON");
+            if (g_pad_capture == r.id) return Ui("PRESS A BUTTON");
             size_t count = 0;
             std::string bound = input::PadBinding(size_t(r.id));
             const auto* actions = input::PadActions(&count);
@@ -1025,8 +1024,6 @@ void rows::Activate(const Row& r) {
         g_pad_capture_since = std::chrono::steady_clock::now();
         g_capture = r.id;
     } else if (r.kind == Kind::PadBind && g_capture < 0 && g_pad_capture < 0) {
-        g_pad_retry = false;
-        input::TakePadConflict();
         g_pad_capture_armed = false;
         g_pad_capture_since = std::chrono::steady_clock::now();
         g_pad_capture = r.id;
@@ -1093,7 +1090,6 @@ bool rows::PollBinding() {
         if (!input::PadBind(size_t(g_pad_capture.load()), candidate)) {
             candidate.clear();
             g_pad_capture_armed = false;
-            g_pad_retry = true;
             g_pad_capture_since = Clock::now();
             return false;
         }

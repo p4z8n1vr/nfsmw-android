@@ -1290,9 +1290,6 @@ void OptionsBindingFrame(X86Context& ctx) {
             g_tap_row = 0;
             g_table_dirty = true;
             if (owner) RedrawAll(ctx);
-        } else if (owner && input::TakePadConflict()) {
-            g_table_dirty = true;
-            Redraw(ctx, g_waiting);
         }
     }
 

@@ -10,9 +10,8 @@ namespace input {
 
 const Action* PadActions(size_t* count);  // `defaults` names the mapping's input
 std::string PadBinding(size_t action);     // the bound input's name, empty for the mapping's
-// Secondary slots use action + PadActions count. False leaves all bindings intact.
+// Secondary slots use action + PadActions count. The new slot takes ownership of the input.
 bool PadBind(size_t action, const std::string& source);  // empty goes back to the mapping
-bool TakePadConflict();
 void ResetPadBindings();
 void SetPadMenuMode(bool menu);
 void LoadPadBindings();      // after the settings load
