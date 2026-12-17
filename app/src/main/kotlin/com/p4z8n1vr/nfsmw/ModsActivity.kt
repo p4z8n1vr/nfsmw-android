@@ -50,7 +50,7 @@ class ModsActivity : Activity() {
         private const val SITE2 = "https://nfsmods.xyz/"
         private const val PICK = 0x4D4F
         private const val MAX_FILE = 4L shl 30
-        private const val LOADER_VERSION = "1.0.0"
+        private const val LOADER_VERSION = "1.1.0"
 
         private const val BG = 0xFF111317.toInt()
         private const val SURFACE = 0xFF1A1D23.toInt()
