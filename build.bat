@@ -70,7 +70,6 @@ echo [4/5] Recompiling %GAME_XBE% into generated\game
 rem ---------------------------------------------------------------- Android
 echo [5/5] APK: the game code for arm64, 30 to 90 minutes the first time
 if not exist local.properties echo sdk.dir=%ANDROID_HOME:\=/%> local.properties
-rem GRADLE_ARGS: more for Gradle, as the release workflow's -PversionCode and -PversionName
 call gradlew.bat assembleRelease %GRADLE_ARGS% || goto :fail
 
 echo.
