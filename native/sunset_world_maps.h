@@ -125,7 +125,7 @@ float3 ss_material_lighting(float3 base, float3 fallback, float4 pixel, float2 u
     float2 ndc=(pixel.xy-rect.xy)/max(rect.zw,1.0)*2.0-1.0;
     float3 ray=sunset_directional[3].xyz
         +sunset_directional[1].xyz*ndc.x*sunset_directional[1].w
-        +sunset_directional[2].xyz*ndc.y*sunset_directional[1].w*rect.w/max(rect.z,1.0);
+        +sunset_directional[2].xyz*ndc.y*sunset_directional[2].w;
     float3 P=ray/max(pixel.w,1e-8);
     float3 dx=ddx(P),dy=ddy(P);
     float2 ux=ddx(uv),uy=ddy(uv);

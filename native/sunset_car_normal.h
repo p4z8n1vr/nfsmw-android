@@ -38,7 +38,7 @@ void ssCarMappedLight(float4 pixel,float2 uv,float3 oldSpec,out float3 tint,out 
     float2 ndc=(pixel.xy-rect.xy)/max(rect.zw,1.0)*2.0-1.0;
     float3 ray=ssCarDirectional[3].xyz
         +ssCarDirectional[1].xyz*ndc.x*ssCarDirectional[1].w
-        +ssCarDirectional[2].xyz*ndc.y*ssCarDirectional[1].w*rect.w/max(rect.z,1.0);
+        +ssCarDirectional[2].xyz*ndc.y*ssCarDirectional[2].w;
     float3 P=ray/max(pixel.w,1e-8);
     float3 dx=ddx(P),dy=ddy(P);
     float2 ux=ddx(uv),uy=ddy(uv);

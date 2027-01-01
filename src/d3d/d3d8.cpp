@@ -1504,7 +1504,7 @@ static void DrawWithAtmosphere(uint32_t prim, uint32_t start, uint32_t count, co
                 ~RestoreSkyState() { target=before; }
             } restore{g_state.sunset_sky,g_state.sunset_sky};
             g_state.sunset_sky=*sky;
-            g_state.sunset_sky[5][3]=float(role); // unused camera padding, diagnostic only
+            g_state.sunset_sky[6][3]=float(role); // forward.w is reserved for diagnostics
             g_backend->Draw(g_state,prim,start,count,indices);
         } else {
             g_backend->Draw(g_state,prim,start,count,indices);

@@ -78,14 +78,14 @@ int ClassifySkyDraw(const std::array<int,4>& roles) noexcept {
     if (gradient && cloud) return 0;
     return gradient?1:cloud?2:cap?3:0;
 }
-BodyProjection ProjectSkyBody(const SkyParams& p, float aspect, bool moon) noexcept {
+BodyProjection ProjectSkyBody(const SkyParams& p, bool moon) noexcept {
     BodyProjection out{};
-    if (!std::isfinite(aspect) || aspect<=0 || p[4][3]<=0) return out;
+    if (!(p[4][3]>0 && p[5][3]>0)) return out;
     const float sign=moon?-1.f:1.f;
     const float z=sign*Dot(p[2],p[6]);
     if (!std::isfinite(z) || z<=1e-5f) return out;
     out.x=sign*Dot(p[2],p[4])/(z*p[4][3]);
-    out.y=sign*Dot(p[2],p[5])*aspect/(z*p[4][3]);
+    out.y=sign*Dot(p[2],p[5])/(z*p[5][3]);
     if (!std::isfinite(out.x) || !std::isfinite(out.y)) return {};
     out.status=std::abs(out.x)<=1.f && std::abs(out.y)<=1.f?2:1;
     return out;
@@ -110,19 +110,22 @@ bool BuildSunDirection(double time,float azimuth,WeatherVector& out) noexcept {
     out[3]=daylight*daylight*(3-2*daylight);
     return true;
 }
-bool BuildSky(const WeatherState& w,float azimuth,const std::array<float,16>& m,float fov,SkyParams& out,bool disable_glare) noexcept {
+bool BuildSky(const WeatherState& w,float azimuth,const std::array<float,16>& view,
+              float projection_x,float projection_y,SkyParams& out,bool disable_glare) noexcept {
     out={}; SkyParams p{};
-    if(!std::isfinite(w.time)||w.time<0||w.time>=1||!std::isfinite(fov)||fov<8||fov>140||!std::isfinite(azimuth))return false;
-    // Camera key stores world-to-view row-vector matrix: right, down, forward are columns.
+    // A missing camera produces an identity projection. The player projection
+    // has negative Y because its view-space down axis maps to decreasing clip Y.
+    if (!(projection_x>0.01f && projection_x<100.f && projection_y<-0.01f && projection_y>-100.f)) return false;
+    // eView holds the transposed view used for world draws. Ignore translation.
     for(size_t j=0;j<3;++j){
-        for(size_t i=0;i<3;++i)p[4+j][i]=m[i*4+j];
+        for(size_t i=0;i<3;++i)p[4+j][i]=view[j*4+i];
         float l2=Dot(p[4+j],p[4+j]);
         if(!std::isfinite(l2)||l2<.8f||l2>1.2f)return false;
         float inv=1/std::sqrt(l2);for(size_t i=0;i<3;++i)p[4+j][i]*=inv;
     }
     if(std::abs(Dot(p[4],p[5]))>.05f||std::abs(Dot(p[4],p[6]))>.05f||std::abs(Dot(p[5],p[6]))>.05f)return false;
-    constexpr float pi=std::numbers::pi_v<float>;
-    p[4][3]=std::tan(fov*pi/360.f);
+    p[4][3]=1.f/projection_x;
+    p[5][3]=-1.f/projection_y;
     if(!BuildSunDirection(w.time,azimuth,p[2]))return false;
     for(size_t i=0;i<3;++i){
         p[0][i]=Safe(w.At(WeatherField::SkyBeta)[i],.001f,4.f,.6f);
@@ -190,9 +193,8 @@ float sunset_cloud_fbm(float2 p, float footprint) {
 }
 float3 sunset_atmosphere(float2 pixel) {
     float2 ndc=(pixel-sunset_rect.xy)/max(sunset_rect.zw,float2(1,1))*2-1;
-    float aspect=sunset_rect.z/max(sunset_rect.w,1.0);
     float3 ray=normalize(sunset_sky[6].xyz + sunset_sky[4].xyz*ndc.x*sunset_sky[4].w
-                         + sunset_sky[5].xyz*ndc.y*sunset_sky[4].w/max(aspect,0.1));
+                         + sunset_sky[5].xyz*ndc.y*sunset_sky[5].w);
     float h=saturate(ray.z);
     float mu=clamp(dot(ray,sunset_sky[2].xyz),-1.0,1.0);
     float3 beta=max(sunset_sky[0].xyz,0.001);

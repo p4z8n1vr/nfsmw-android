@@ -636,7 +636,7 @@ X86_FUNC(sub_00244B70) {
             // their projection and camera conventions have been verified.
             sunset::SkyParams sky{};
             bool sky_ready = false;
-            constexpr uint32_t kPlayerView = 0x48AC80 + 0x70, kCameraOffset = 0x40;
+            constexpr uint32_t kPlayerView = 0x48AC80 + 0x70;
             const uint32_t view_arg = kernel::R32(ctx.esp + 4);
             if (layer == 0) {
                 static uint32_t seen[8]{};
@@ -646,22 +646,27 @@ X86_FUNC(sub_00244B70) {
                     LOGR("sunset: scattering sky view=%08X expected_player=%08X", view_arg, kPlayerView);
                 }
             }
-            if (layer == 0 && view_arg == kPlayerView &&
-                mem::IsCommitted(kPlayerView + kCameraOffset)) {
-                uint32_t camera = kernel::R32(kPlayerView + kCameraOffset);
-                if (camera && camera <= 0xffffff39u && mem::IsCommitted(camera) &&
-                    mem::IsCommitted(camera + 0xC5)) {
+            if (layer == 0 && view_arg == kPlayerView && mem::IsCommitted(kPlayerView)) {
+                // 0xD881B passes *eView to 0xC7740. It applies the game's FOV
+                // adjustments and our widescreen correction, then transposes
+                // the matrices at 0xC7C84..0xC7C8D. The raw camera FOV misses
+                // both adjustments and makes clouds slide during turns.
+                const uint32_t matrices = kernel::R32(kPlayerView);
+                constexpr uint32_t kScaleX = game::kProjection, kScaleY = game::kProjection + 0x14;
+                if (matrices && matrices <= UINT32_MAX - kScaleY - 3 && mem::IsCommitted(matrices) &&
+                    mem::IsCommitted(matrices + kScaleY + 3)) {
                     std::array<float,16> matrix{};
-                    std::memcpy(matrix.data(), kernel::HostPtr(camera), sizeof(matrix));
-                    float fov = float(kernel::G<uint16_t>(camera + 0xC4)) * (360.0f / 65536.0f);
+                    std::memcpy(matrix.data(), kernel::HostPtr(matrices), sizeof(matrix));
+                    const float x = kernel::G<float>(matrices + kScaleX);
+                    const float y = kernel::G<float>(matrices + kScaleY);
                     sunset::WeatherState weather;
                     if (const auto* cfg = sunset::Get(); cfg && sunset::ReadWeather(weather))
-                        sky_ready = sunset::BuildSky(weather, cfg->time.sun_azimuth, matrix, fov, sky,
+                        sky_ready = sunset::BuildSky(weather, cfg->time.sun_azimuth, matrix, x, y, sky,
                             atmosphere->suppress_glare);
                     static bool first = true;
                     if (first && sky_ready) {
                         first = false;
-                        LOGR("sunset: scattering player camera connected; horizontal fov=%.2f", double(fov));
+                        LOGR("sunset: player sky projection x=%.4f y=%.4f", double(x), double(y));
                     }
                 }
             }

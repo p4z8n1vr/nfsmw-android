@@ -1019,12 +1019,12 @@ constexpr uint64_t kPretransformedSalt = 0x5A5A;
 constexpr uint64_t kPointsSalt = 0x9017;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
 constexpr uint64_t kSunSetFogSalt = 0x53554E464F473033ull;
-constexpr uint64_t kSunSetDirectionalSalt = 0x53554E4449523031ull;
+constexpr uint64_t kSunSetDirectionalSalt = 0x53554E4449523032ull;
 constexpr uint64_t kSunSetCarMaterialSalt = 0x53554E4341523031ull;
 // Different source/preload key, independent of continuously changing weather values.
-constexpr uint64_t kSunSetSkySalt = 0x53554E534B344348ull;  // unchanged procedural fallback
-constexpr uint64_t kSunSetPanoramaSalt = 0x53554E534B34444Dull; // 4D1 night calibration v3, rain enabled
-constexpr uint64_t kSunSetDryPanoramaSalt = 0x53554E534B34444Eull;
+constexpr uint64_t kSunSetSkySalt = 0x53554E534B344349ull;
+constexpr uint64_t kSunSetPanoramaSalt = 0x53554E534B34454Dull;
+constexpr uint64_t kSunSetDryPanoramaSalt = 0x53554E534B34454Eull;
 
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
     uint64_t seed = sh.prog ? s.vs->hash ^ a.regs : Hash(&s.vs_handle, 4, a.regs | kDeclarationSalt);
@@ -4383,7 +4383,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                     DrawShaders probe=sh;
                     // Separate cache key for every diagnostic channel.
                     probe.pkey=Hash(&pk,sizeof(pk)) ^
-                        (0x5353574d41503030ull + stages.world_map_probe);
+                        (0x5353574d41503130ull + stages.world_map_probe);
                     EnsurePixelShader(pk,probe,false,true,true,false,stages.world_map_probe);
                     PsoKey probe_key{};
                     VkPipeline probe_pipe=VK_NULL_HANDLE;
@@ -4445,7 +4445,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         const unsigned mode=stages.car_normal_mode==2?(view?8u:0u):(view?7u:9u);
         if(mode){
             DrawShaders probe=sh;
-            probe.pkey=Hash(&pk,sizeof(pk))^(0x53534341524e3130ull+mode);
+            probe.pkey=Hash(&pk,sizeof(pk))^(0x53534341524e3230ull+mode);
             EnsurePixelShader(pk,probe,false,true,false,true,mode);
             PsoKey probe_key{};
             VkPipeline probe_pipe=VK_NULL_HANDLE;
@@ -4467,7 +4467,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     // cache keys and identical guest depth, blend, alpha and texture bindings.
     const auto select_wet=[&](unsigned mode,bool fog,bool dir,bool car){
         DrawShaders next=sh;
-        next.pkey=Hash(&pk,sizeof(pk))^(0x5353574554303031ull+mode);
+        next.pkey=Hash(&pk,sizeof(pk))^(0x5353574554303131ull+mode);
         EnsurePixelShader(pk,next,false,fog,dir,car,mode);
         if(!next.ps)return false;
         PsoKey nk{};
@@ -4579,7 +4579,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             if(emission[3]==1.f && (!emission_rule->mask_hash || emission_mask)){
                 emission[3]=emission_rule->use_vertex_color?1.f:0.f;
                 const unsigned mode=(weather_fog?(directional?18u:17u):19u)+(emission_mask?3u:0u);
-                const uint64_t identity=Hash(&pk,sizeof(pk))^(0x53534c4954473100ull+mode);
+                const uint64_t identity=Hash(&pk,sizeof(pk))^(0x53534c4954473200ull+mode);
                 static std::unordered_set<uint64_t> failed;
                 if(!failed.contains(identity)){
                     DrawShaders next=sh;
@@ -5014,7 +5014,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (sky) {
         sunset::SetCelestialPipelineReady(true);
         const auto& params=s.sunset_sky;
-        const int role=int(params[5][3]);
+        const int role=int(params[6][3]);
         if (role==1) {
             static bool cloud_logged=false;
             if (!cloud_logged) {
@@ -5030,9 +5030,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                  role,SimpleState(s,kMBlendEnable),s.rs[kRsZEnable],SimpleState(s,kMZWriteEnable),s.rt.data);
         }
         if (role==1 && s.viewport.h) {
-            const float aspect=float(s.viewport.w)/float(s.viewport.h);
-            const auto sun=sunset::ProjectSkyBody(params,aspect,false);
-            const auto moon=sunset::ProjectSkyBody(params,aspect,true);
+            const auto sun=sunset::ProjectSkyBody(params,false);
+            const auto moon=sunset::ProjectSkyBody(params,true);
             const int ss=params[9][2]>.01f?sun.status:-1;
             const int ms=params[9][3]*params[8][3]>.01f?moon.status:-1;
             static int previous_projection=-99;
@@ -5374,7 +5373,7 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
        cfg->post_present_experimental && game::Opt().texture_packs &&
        sunset::ReadWeather(weather) && weather.active){
         auto p=sunset::BuildPostParams(weather,cfg->post_bloom && game::Opt().bloom,cfg->post_exposure,cfg->post_rays);
-        auto sun=sunset::ProjectSkyBody(post_sky_,aspect,false);
+        auto sun=sunset::ProjectSkyBody(post_sky_,false);
         if(sun.status!=2 || post_sky_[9][2]<=0.f)p.rays={};
         std::copy(p.exposure.begin(),p.exposure.end(),c+16);
         std::copy(p.rays.begin(),p.rays.end(),c+20);

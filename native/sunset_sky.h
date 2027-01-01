@@ -4,14 +4,17 @@
 #include <string>
 namespace sunset {
 // std140 float4s; also carried by the SDK's State delta queue.
-// 0..6: atmosphere and camera; 7: solar RGB/halo; 8: lunar RGBA;
+// 0..3: atmosphere. 4..6: camera right, down and forward. The w lanes hold
+// inverse horizontal and vertical projection scales and the draw role.
+// 7: solar RGB/halo; 8: lunar RGBA;
 // 9: solar radius, lunar radius (radians), solar/lunar visibility.
 // 10: cloud RGBA; 11: sunward horizon RGB, bounded cloud animation clock.
 using SkyParams = std::array<std::array<float,4>,12>;
 // Same world-space solar vector for sky and future directional materials.
 bool BuildSunDirection(double time, float azimuth, WeatherVector& out) noexcept;
+// The player's final transposed view and signed projection diagonal from eView.
 bool BuildSky(const WeatherState&, float azimuth, const std::array<float,16>& view,
-              float horizontal_fov_degrees, SkyParams& out, bool disable_glare = true) noexcept;
+              float projection_x, float projection_y, SkyParams& out, bool disable_glare = true) noexcept;
 // Published only after the renderer records a real celestial sky draw.
 void SetCelestialPipelineReady(bool ready) noexcept;
 bool CelestialPipelineReady() noexcept;
@@ -42,7 +45,7 @@ int SkyTextureDataRole(uint32_t data) noexcept;
 // A mixed or unknown draw cannot be promoted to the opaque sky variant.
 int ClassifySkyDraw(const std::array<int,4>& roles) noexcept;
 struct BodyProjection { float x=0, y=0; int status=0; }; // 0 behind, 1 offscreen, 2 on screen
-BodyProjection ProjectSkyBody(const SkyParams& p, float aspect, bool moon) noexcept;
+BodyProjection ProjectSkyBody(const SkyParams& p, bool moon) noexcept;
 void ResetDeferredSky() noexcept;
 void CaptureDeferredSky(const SkyParams& params, uint32_t target_data) noexcept;
 const SkyParams* DeferredSky(uint32_t target_data) noexcept;

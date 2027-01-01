@@ -204,11 +204,11 @@ float3 sunset_directional_tint(float4 pixel) {
     if(rect.z<=0 || rect.w<=0 || sunset_directional[5].w!=1) return fallback;
     // The SDK's vertex epilogue supplies perspective clip W. Vulkan fragment
     // position W is its reciprocal. Rebuild camera-relative world position
-    // using the same player camera basis and horizontal FOV as the sky.
+    // using the same player camera basis and projection as the sky.
     float2 ndc=(pixel.xy-rect.xy)/rect.zw*2.0-1.0;
     float3 ray=sunset_directional[3].xyz
         +sunset_directional[1].xyz*ndc.x*sunset_directional[1].w
-        +sunset_directional[2].xyz*ndc.y*sunset_directional[1].w*rect.w/rect.z;
+        +sunset_directional[2].xyz*ndc.y*sunset_directional[2].w;
     float3 worldPos=ray/max(pixel.w,1e-8);
     float3 dx=ddx(worldPos), dy=ddy(worldPos);
     float3 n=cross(dx,dy);
