@@ -447,6 +447,24 @@ bool Racing() { return mem::IsCommitted(kGameFlowState) && kernel::R32(kGameFlow
 
 }  // namespace game
 
+// The view's precipitation update (0x25E770) interpolates rain at +0x28C
+// and road wetness at +0x290. It then calls this setter to turn the rain
+// argument into a count of 0..350 drops. Feed it the same weather sample
+// as the sky and road shaders, keeping the game's particle update and
+// separate FALLING RAIN and SCREEN RAINDROPS switches.
+X86_EXTERN_FUNC(__imp__sub_002475C0);
+X86_FUNC(sub_002475C0) {
+    constexpr uint32_t kRainUpdateReturn = 0x25EB17, kForceRain = 0x4D5858;
+    const auto* atmosphere = sunset::CurrentAtmosphere();
+    const auto* cfg = sunset::Get();
+    if (atmosphere && cfg && cfg->wet_materials && atmosphere->wet_surface[3] == 1.f &&
+        X86_MEM32(ctx.esp) == kRainUpdateReturn && !X86_MEM32(kForceRain)) {
+        X86_MEMF32(ctx.esp + 4) = atmosphere->wet_surface[1];
+        X86_MEMF32(ctx.ecx + 0x290) = atmosphere->wet_surface[0];
+    }
+    __imp__sub_002475C0(ctx, base);
+}
+
 // The drops on the screen in the rain (0x0CC530, a view's "Rain Drop" pass): 20 of them, each a copy of the frame into
 // a 32x32 target and a draw back, 40 renderings a frame. SCREEN RAINDROPS off returns at once (cdecl, the view)
 X86_EXTERN_FUNC(__imp__sub_000CC530);
@@ -457,7 +475,7 @@ X86_FUNC(sub_000CC530) {
 
 // The falling rain: a view's precipitation ([view + 0x68], 0x0D818A) draws its 350 drops (+0x33D8, the RAINDROP texture
 // at +0x3404) in 0x2527A0. FALLING RAIN off returns at once (thiscall, nothing on the stack); the rain's strength
-// (+0x290), which wets the road, is still worked out around it
+// (+0x28C) and wetness (+0x290) are still worked out around it
 X86_EXTERN_FUNC(__imp__sub_002527A0);
 X86_FUNC(sub_002527A0) {
     if (game::Opt().rain) return __imp__sub_002527A0(ctx, base);
