@@ -598,11 +598,14 @@ X86_FUNC(sub_0024AB90) {
     __imp__sub_0024AB90(ctx, base);
 }
 
-// Vehicle headlight ground projection (0x24ABE0): arg 5 (at [esp + 20])
-// activates the "2PLAYERHEADLIGHT1" headlight beam quad projected onto the road surface
+// Only the current vehicle pose (call at 0x24D020) gets the night beam.
+// The NOS trail calls the same renderer at 0x24D20A with arg 5 cleared
+// for each interpolated pose. Forcing it there stacks 3 x 8 extra road quads.
 X86_EXTERN_FUNC(__imp__sub_0024ABE0);
 X86_FUNC(sub_0024ABE0) {
-    if (game::g_sunset_headlights_valid?game::g_sunset_headlights:game::Opt().night_mode) {
+    constexpr uint32_t kVehiclePoseReturn = 0x24D025;
+    if (kernel::R32(ctx.esp) == kVehiclePoseReturn &&
+        (game::g_sunset_headlights_valid ? game::g_sunset_headlights : game::Opt().night_mode)) {
         kernel::W32(ctx.esp + 20, 1);
     }
     __imp__sub_0024ABE0(ctx, base);
