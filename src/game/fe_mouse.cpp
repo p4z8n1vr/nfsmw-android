@@ -216,6 +216,21 @@ uint32_t PickKey(X86Context& ctx, uint32_t p) {
 
 uint32_t Peek(uint32_t va) { return va && mem::IsCommitted(va) && mem::IsCommitted(va + 3) ? kernel::R32(va) : 0; }
 
+// The first local player's HUD (0x1B20C5, 0x1E7710) owns Hud_MenuZoneTrigger at +0x328
+// (0x153CC8). HUDACTION_ENGAGE_EVENT checks its EventIcon's current script before
+// accepting Up (0x12FDD2 -> 0x122AF0 -> 0xE0190), including at the customization shop.
+bool CanEngageEvent() {
+    constexpr uint32_t kLocalPlayers = 0x495EA4, kLocalPlayerCount = 0x495EAC;
+    constexpr uint32_t kHud = 0x28, kMenuZoneTrigger = 0x328, kEventIcon = 0x3C;
+    constexpr uint32_t kCurrentScript = 0x54, kScriptHash = 0x30, kEngageReady = 0x0280164F;
+    uint32_t player = Peek(kLocalPlayerCount) ? Peek(Peek(kLocalPlayers)) : 0;
+    uint32_t hud = player ? Peek(player + kHud) : 0;
+    uint32_t zone = hud ? Peek(hud + kMenuZoneTrigger) : 0;
+    uint32_t icon = zone ? Peek(zone + kEventIcon) : 0;
+    uint32_t script = icon ? Peek(icon + kCurrentScript) : 0;
+    return script && Peek(script + kScriptHash) == kEngageReady;
+}
+
 // FEng's text, 16 bit characters, in capitals
 std::string Label(uint32_t text) {
     std::string out;
@@ -266,7 +281,7 @@ void FeFrame() {
     uint32_t fe = FEngine();
     if (!fe) {
         g_menu = false;
-        input::SetPadMenuMode(true);
+        input::SetPadMode(input::PadMode::Menu);
         return;
     }
     static const uint32_t thunk = dispatch::HostThunk(GetMouseInfo);
@@ -293,7 +308,8 @@ void FeFrame() {
         }
     }
     // cinematic mode hides the pause menu under its camera: no menu then, the touch controls the camera's
-    if (CinematicActive() || ReplayActive()) menu = prompted = 0;
+    const bool camera = CinematicActive() || ReplayActive();
+    if (camera) menu = prompted = 0;
     int frames = g_mouse_frames;
     if (g_down) frames = kMouseFrames;
     else if (frames > 0) frames--;
@@ -322,7 +338,10 @@ void FeFrame() {
     }
     g_package = menu;
     g_menu = menu != 0;
-    input::SetPadMenuMode(menu != 0 || !racing || app::MenuOpen());
+    auto mode = input::PadMode::Driving;
+    if (menu || !racing || app::MenuOpen()) mode = input::PadMode::Menu;
+    else if (!camera && CanEngageEvent()) mode = input::PadMode::Engage;
+    input::SetPadMode(mode);
     g_tap_anywhere = menu && menu == prompted && prompts.shown[0];
     std::lock_guard lock(g_prompts_lock);
     g_prompts = prompts;

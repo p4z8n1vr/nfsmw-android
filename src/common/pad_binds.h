@@ -13,7 +13,9 @@ std::string PadBinding(size_t action);     // the bound input's name, empty for 
 // Secondary slots use action + PadActions count. The new slot takes ownership of the input.
 bool PadBind(size_t action, const std::string& source);  // empty goes back to the mapping
 void ResetPadBindings();
-void SetPadMenuMode(bool menu);
+// Engage reserves the first player's D-pad Up for the HUD's entry prompt.
+enum class PadMode { Menu, Driving, Engage };
+void SetPadMode(PadMode mode);
 void LoadPadBindings();      // after the settings load
 std::string PressedPadInput();  // an input of any controller pressed now, empty for none
 

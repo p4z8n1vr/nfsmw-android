@@ -37,6 +37,7 @@ SDL_Gamepad* g_pads[4] = {};
 // ---- the bindings: an action of the Xbox pad, what presses it. Codes as the keyboard's (native/touch.cpp): 0-7
 // analog A B X Y black white LT RT, 8-15 the buttons bits, 16-19 the left stick up down left right, 20-23 the right's
 constexpr int kFirstBit = 8;
+constexpr int kDpadUp = kFirstBit;
 constexpr int kFirstStick = 16;
 // what each code is on a controller as SDL maps it; L1 / R1 the game's LT / RT, L2 / R2 its White / Black
 constexpr const char* kCodeNames[] = {
@@ -56,7 +57,7 @@ constexpr PadTarget kPadActions[] = {
     {{"button_white", "WHITE", "L2"}, 5},
     {{"trigger_left", "LEFT TRIGGER", "L1"}, 6},
     {{"trigger_right", "RIGHT TRIGGER", "R1"}, 7},
-    {{"dpad_up", "DPAD UP", "DPAD UP"}, 8},
+    {{"dpad_up", "DPAD UP", "DPAD UP"}, kDpadUp},
     {{"dpad_down", "DPAD DOWN", "DPAD DOWN"}, 9},
     {{"dpad_left", "DPAD LEFT", "DPAD LEFT"}, 10},
     {{"dpad_right", "DPAD RIGHT", "DPAD RIGHT"}, 11},
@@ -91,7 +92,7 @@ std::string BindingKey(size_t slot) {
 }
 std::mutex g_pad_bind_lock;
 PadBinds g_pad_binds;
-std::atomic<bool> g_pad_menu_mode{true};
+std::atomic<PadMode> g_pad_mode{PadMode::Menu};
 
 struct HatDir {
     int bit;
@@ -163,7 +164,7 @@ int OutputCode(const SDL_GamepadBinding& b, const Source& s) {
             case SDL_GAMEPAD_BUTTON_NORTH: return 3;
             case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return 6;
             case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return 7;
-            case SDL_GAMEPAD_BUTTON_DPAD_UP: return 8;
+            case SDL_GAMEPAD_BUTTON_DPAD_UP: return kDpadUp;
             case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return 9;
             case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return 10;
             case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return 11;
@@ -247,10 +248,6 @@ void PressSticks(Pad& p, const float (&dirs)[8]) {
     add(p.rx, dirs[7] - dirs[6]);
 }
 
-// a bound input presses its action alone, no longer what the mapping gave it
-void ApplyBinds(SDL_Gamepad* pad, Pad& p,
-                const PadBinds& binds, bool loose);
-
 void AddPad(SDL_JoystickID id) {
     for (SDL_Gamepad* pad : g_pads)
         if (pad && SDL_GetGamepadID(pad) == id) return;
@@ -302,6 +299,18 @@ struct Loose {
     std::bitset<kLooseCodes> keys;
     float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0, hx = 0, hy = 0;
     bool seen = false;
+
+    // Android may report the same D-pad press as a key, a hat axis, or both.
+    bool Pressed(int code) const {
+        if (keys[size_t(code)]) return true;
+        switch (code) {
+            case 19: return hy < -0.5f;
+            case 20: return hy > 0.5f;
+            case 21: return hx < -0.5f;
+            case 22: return hx > 0.5f;
+            default: return false;
+        }
+    }
 };
 std::mutex g_loose_lock;
 Loose g_loose;
@@ -333,34 +342,19 @@ void LooseKey(int code, int& bit, int& analog) {
 int16_t Axis(float v) { return int16_t(std::clamp(v, -1.0f, 1.0f) * 32767.0f); }
 uint8_t Trigger(float v) { return uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f); }
 
-// the loose controller's state on top of what SDL read: buttons added, the stick pushed further taken; a key bound
-// on the CONTROLLER page presses its action alone
-void MergeLoose(Pad& p, const PadBinds& binds) {
+// Merge physical inputs first so ApplyBinds sees the same D-pad for SDL and Android.
+void MergeLoose(Pad& p) {
     std::lock_guard lock(g_loose_lock);
     const Loose& l = g_loose;
     if (!l.seen) return;
     p.connected = true;
-    float dirs[8] = {};
     for (int code = 0; code < kLooseCodes; code++) {
-        if (!l.keys[code]) continue;
-        bool bound = false;
-        for (size_t a = 0; a < kPadCount; a++) {
-            if (binds[a].kind != 'k' || binds[a].index != code) continue;
-            bound = true;
-            Press(p, dirs, kPadActions[a].code, 1);
-        }
+        if (!l.Pressed(code)) continue;
         int bit, analog;
         LooseKey(code, bit, analog);
-        if (bound) continue;
         if (bit >= 0) p.buttons |= uint16_t(1u << bit);
         if (analog >= 0) p.analog[analog] = 0xFF;
     }
-    PressSticks(p, dirs);
-    // the hat as the dpad: x left -1 right 1, y up -1 down 1
-    if (l.hy < -0.5f) p.buttons |= 1 << 0;
-    if (l.hy > 0.5f) p.buttons |= 1 << 1;
-    if (l.hx < -0.5f) p.buttons |= 1 << 2;
-    if (l.hx > 0.5f) p.buttons |= 1 << 3;
     // the triggers' axes are L2 / R2: white and black
     p.analog[5] = std::max(p.analog[5], Trigger(l.lt));
     p.analog[4] = std::max(p.analog[4], Trigger(l.rt));
@@ -450,9 +444,9 @@ float StickSide(const Pad& p, int code) {
     return std::clamp(float(positive ? axis : -axis) / 32767.f, 0.f, 1.f);
 }
 
-// Called while g_lock is held, after default SDL/loose inputs are merged.
+// Called with a per-poll copy of the bindings while g_lock is held.
 void ApplyBinds(SDL_Gamepad* pad, Pad& p,
-                const PadBinds& binds, bool loose) {
+                PadBinds& binds, bool loose, bool engage) {
     int count = 0;
     SDL_GamepadBinding** list =
         pad ? SDL_GetGamepadBindings(pad, &count) : nullptr;
@@ -462,18 +456,25 @@ void ApplyBinds(SDL_Gamepad* pad, Pad& p,
     for (size_t a = 0; a < kPadCount; ++a)
         if (binds[a].kind) Clear(p, kPadActions[a].code);
 
-    // A claimed physical input stops pressing its original action.
-    for (const Source& source : binds) {
+    // A claimed physical input stops pressing its original action. At an entry
+    // prompt, consume only the sources for Up, leaving other bindings intact.
+    for (Source& source : binds) {
         if (!source.kind || source.kind == 'u') continue;
+        bool consumed = false;
+        auto claim = [&](int code) {
+            if (engage && code == kDpadUp) consumed = true;
+            else Clear(p, code);
+        };
         if (source.kind == 't' || source.kind == 's') {
-            Clear(p, source.index);
+            claim(source.index);
         } else if (source.kind == 'k') {
-            if (loose) Clear(p, LooseCode(source));
+            if (loose) claim(LooseCode(source));
         } else {
             for (int i = 0; i < count; ++i)
                 if (Matches(*list[i], source))
-                    Clear(p, OutputCode(*list[i], source));
+                    claim(OutputCode(*list[i], source));
         }
+        if (consumed) source = {};
     }
     SDL_free(list);
 
@@ -492,7 +493,7 @@ void ApplyBinds(SDL_Gamepad* pad, Pad& p,
         } else if (source.kind == 'k') {
             if (loose && source.index >= 0 &&
                 source.index < kLooseCodes)
-                value = g_loose.keys[size_t(source.index)] ? 1.0f : 0.0f;
+                value = g_loose.Pressed(source.index) ? 1.0f : 0.0f;
         } else if (joy && (source.kind == 'b' ||
                           source.kind == 'h' || source.kind == 'a')) {
             value = Value(joy, source);
@@ -542,8 +543,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_p4z8n1vr_nfsmw_MostWantedActivity_nat
 }
 #endif  // __ANDROID__
 
-void SetPadMenuMode(bool menu) {
-    g_pad_menu_mode.store(menu, std::memory_order_relaxed);
+void SetPadMode(PadMode mode) {
+    g_pad_mode.store(mode, std::memory_order_relaxed);
 }
 
 void Init() {
@@ -565,23 +566,27 @@ void OnPadEvent(const SDL_Event& e) {
 
 Pad Poll(int port) {
     Pad p;
-    const bool menu = g_pad_menu_mode.load(std::memory_order_relaxed);
-    const PadBinds binds = menu ? PadBinds{} : PadBindsNow();
+    const PadMode mode = g_pad_mode.load(std::memory_order_relaxed);
+    const bool menu = mode == PadMode::Menu;
+    PadBinds binds = menu ? PadBinds{} : PadBindsNow();
     {
         std::lock_guard lock(g_lock);
-        if (SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr) {
-            Read(pad, p);
+        SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr;
+        if (pad) Read(pad, p);
+        // Keep the action chosen on press until release, even if the car
+        // enters or leaves a marker while Up is held.
+        static bool up_held = false, engage = false;
+        if (port == 0) {
+            MergeLoose(p);
+            const bool up = (p.buttons & 1) != 0;
+            if (up != up_held) engage = up && mode == PadMode::Engage && !binds[kDpadUp].kind;
+            up_held = up;
         }
+        if (!menu) ApplyBinds(pad, p, binds, port == 0, port == 0 && engage);
     }
     // a controller pushed past a rest, not just plugged in
     constexpr int16_t kStickPushed = 16000;
     auto pushed = [](int16_t v) { return v > kStickPushed || v < -kStickPushed; };
-    if (port == 0) MergeLoose(p, PadBinds{});
-    if (!menu) {
-        std::lock_guard lock(g_lock);
-        SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr;
-        ApplyBinds(pad, p, binds, port == 0);
-    }
     bool analog = std::any_of(std::begin(p.analog), std::end(p.analog), [](uint8_t a) { return a > 0x20; });
     if (p.buttons || analog || pushed(p.lx) || pushed(p.ly) || pushed(p.rx) || pushed(p.ry)) touch::PadUsed();
     touch::Apply(port, p);
@@ -728,9 +733,9 @@ bool PadBind(size_t action, const std::string& source) {
             const bool raw = wanted.kind && wanted.kind == old.kind &&
                              wanted.index == old.index && wanted.dir == old.dir;
             if (!raw && (requested & occupied).none()) continue;
-            // Move, never swap. A cleared primary must suppress its SDL
-            // default. Secondary slots have no default and can be erased.
-            next[i] = i < kPadCount ? Source{'u'} : Source{};
+            // Cleared driving primaries suppress their defaults. The HUD's Up
+            // can fall back to its physical button when a binding moves away.
+            next[i] = i < kPadCount && i != kDpadUp ? Source{'u'} : Source{};
         }
         next[action] = wanted;
         g_pad_binds = next;
@@ -753,7 +758,9 @@ void ResetPadBindings() {
 
 void LoadPadBindings() {
     std::lock_guard lock(g_pad_bind_lock);
-    const auto& saved = game::Opt().pad;
+    auto& saved = game::Opt().pad;
+    // Older builds persisted this when Up was borrowed by a driving action.
+    if (auto it = saved.find("dpad_up"); it != saved.end() && it->second == "unbound") saved.erase(it);
     for (size_t i = 0; i < g_pad_binds.size(); i++) {
         auto it = saved.find(BindingKey(i));
         g_pad_binds[i] = it != saved.end() ? ParseSource(it->second) : Source{};
@@ -821,7 +828,7 @@ std::string PressedPadInput() {
             if (StickSide(sticks, code) > 0.61f) return SourceText({'s', code});
     }
     for (int code = 0; code < kLooseCodes; ++code)
-        if (g_loose.keys[size_t(code)])
+        if (g_loose.Pressed(code))
             return SourceText({'k', code});
 
     return {};
