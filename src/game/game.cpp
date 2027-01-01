@@ -447,6 +447,52 @@ bool Racing() { return mem::IsCommitted(kGameFlowState) && kernel::R32(kGameFlow
 
 }  // namespace game
 
+namespace {
+// FEMarkerSelection builds up to six entries at +0x74 and counts them at
+// +0x2C (0x2A92A3). Never require more picks than the screen can offer.
+uint32_t MarkerPickLimit(uint32_t screen) {
+    const auto extra = std::min(game::Opt().cheat_extra_markers, game::kMaxExtraMarkers);
+    if (!extra) return game::kBaseMarkerPicks;
+    return std::min(game::kBaseMarkerPicks + extra, kernel::R32(screen + 0x2C));
+}
+thread_local uint32_t g_marker_display_limit = 0;
+}  // namespace
+
+// The accept handler compares the picked count with 2 before and after
+// granting a reward. Keep it below that threshold until the last pick.
+// The game still checks each marker's used flag and grants its own reward.
+X86_EXTERN_FUNC(__imp__sub_00298B30);
+X86_FUNC(sub_00298B30) {
+    const uint32_t caller = kernel::R32(ctx.esp);
+    const uint32_t screen = ctx.ecx;
+    __imp__sub_00298B30(ctx, base);
+    if (caller != 0x2A39AF && caller != 0x2A3A4A) return;
+    const uint32_t limit = MarkerPickLimit(screen);
+    if (limit == game::kBaseMarkerPicks) return;
+    if (ctx.eax >= limit) ctx.eax = game::kBaseMarkerPicks;
+    else if (ctx.eax >= game::kBaseMarkerPicks) ctx.eax = game::kBaseMarkerPicks - 1;
+}
+
+// The two remaining-picks labels count selected markers independently in
+// EDI. Scope their formatting override to FEMarkerSelection's refresh.
+X86_EXTERN_FUNC(__imp__sub_00298B60);
+X86_FUNC(sub_00298B60) {
+    const uint32_t saved = g_marker_display_limit;
+    g_marker_display_limit = MarkerPickLimit(ctx.ecx);
+    __imp__sub_00298B60(ctx, base);
+    g_marker_display_limit = saved;
+}
+
+X86_EXTERN_FUNC(__imp__sub_000EABE0);
+X86_FUNC(sub_000EABE0) {
+    if (g_marker_display_limit) {
+        const uint32_t caller = kernel::R32(ctx.esp);
+        if (caller == 0x298DCC || caller == 0x298E46)
+            kernel::W32(ctx.esp + 16, g_marker_display_limit - std::min(ctx.edi, g_marker_display_limit));
+    }
+    __imp__sub_000EABE0(ctx, base);
+}
+
 // The view's precipitation update (0x25E770) interpolates rain at +0x28C
 // and road wetness at +0x290. It then calls this setter to turn the rain
 // argument into a count of 0..350 drops. Feed it the same weather sample

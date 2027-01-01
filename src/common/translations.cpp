@@ -140,6 +140,7 @@ constexpr Entry kEntries[] = {
     {"UNLOCK ALL", {{}, {}, {}, {}, u"Buka semua"}},
     {"NO TRAFFIC", {{}, {}, {}, {}, u"Tanpa lalu lintas"}},
     {"AUTO SHIFT IN DRAG", {{}, {}, {}, {}, u"Gigi otomatis di drag"}},
+    {"EXTRA MARKER PICKS", {{}, {}, {}, {}, u"Tambahan pilihan penanda"}},
     {"SKIP MOVIES", {{}, {}, {}, {}, u"Lewati video"}},
     {"CONTROLS OPACITY", {{}, {}, {}, {}, u"Transparansi kontrol"}},
     {"STICK MODE", {{}, {}, {}, {}, u"Mode analog"}},

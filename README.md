@@ -34,6 +34,7 @@ Tap the gear icon or press **F10** to open Android settings. The Android Back bu
 
 - **Touch controls** — Move and resize buttons, adjust opacity and reposition the HUD.
 - **Graphics** — Adjust render resolution, frame rate, V-Sync, anti-aliasing, shadows and reflections.
+- **Cheats → Extra Marker Picks** — Keep **OFF** for two rewards after beating a Blacklist rival. Choose **+1** through **+4** to pick three through six markers.
 - **Music** — Add tracks to `MostWanted/music/` and choose when they play in **My Music**.
 - **Saves** — Find game saves in `MostWanted/hdd/` and automatic backups in `MostWanted/backups/saves/`.
 

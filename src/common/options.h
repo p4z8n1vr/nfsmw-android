@@ -24,6 +24,9 @@ inline bool KnownLanguage(const std::string& code) {
 // SSAA renders at twice the height, the presenter averages it down
 inline constexpr uint32_t kAaOff = 0, kAaFxaa = 1, kAaSsaa = 2;
 
+inline constexpr uint32_t kBaseMarkerPicks = 2, kTotalMarkers = 6;
+inline constexpr uint32_t kMaxExtraMarkers = kTotalMarkers - kBaseMarkerPicks;
+
 struct Options {
     bool fps_counter = false;
     uint32_t fps_position = 0;  // the counter's place, src/common/menu.cpp's kFpsPositionNames
@@ -57,6 +60,7 @@ struct Options {
     bool cheat_unlock_all = false;    // every car, part and race unlocked
     bool cheat_no_traffic = false;    // no traffic cars, src/game/game.cpp
     bool cheat_drag_shift = false;    // the gears shift by themselves in drag races, from the next race
+    uint32_t cheat_extra_markers = 0;  // extra reward picks after beating a Blacklist rival
     bool skip_movies = false;         // the movies end as they start, src/game/game.cpp
     uint32_t audio_output = 0;  // audio::kOutputAuto, kOutputStereo, kOutputSurround or kOutputMono
     std::string language = "int";  // one of kLanguages

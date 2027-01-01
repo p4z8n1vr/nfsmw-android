@@ -35,6 +35,7 @@ void Rumble(int port, uint16_t& left, uint16_t& right) {
 void Load(const void* table) {
     const toml::table& t = *static_cast<const toml::table*>(table);
     Options& o = Opt();
+    o.cheat_extra_markers = std::min(o.cheat_extra_markers, kMaxExtraMarkers);
     // Settings from before version 4 stored FULL (0) as the default. Move that old default to QUARTER;
     // explicit half, quarter and off choices are kept.
     if (t["defaults"].value_or(int64_t(0)) < 4 && t["car_reflections"].value_or(int64_t(2)) == 0)
@@ -117,6 +118,7 @@ const app::GameInfo app::kGame = {
                 {"cheat_unlock_all", &game::Opt().cheat_unlock_all, nullptr},
                 {"cheat_drag_shift", &game::Opt().cheat_drag_shift, nullptr},
                 {"cheat_no_traffic", &game::Opt().cheat_no_traffic, nullptr},
+                {"cheat_extra_markers", nullptr, &game::Opt().cheat_extra_markers},
                 {"skip_movies", &game::Opt().skip_movies, nullptr},
                 {"fps_usage", &game::Opt().fps_usage, nullptr},
                 {"fps_temps", &game::Opt().fps_temps, nullptr},

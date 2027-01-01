@@ -255,7 +255,7 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kAudioOutp
              kReflections, kParticles, kRain, kRainDrops, kShadows, kRoadReflections,
              kCheatNos, kCheatSpeedbreaker, kCheatCash, kCheatNoPolice, kCheatUnlockAll,
              kSkipMovies, kYellowTint, kNightMode, kMotionBlur, kShaderPreload, kCheatDragShift, kCheatNoTraffic,
-             kTexturePacks, kTextureResolution };
+             kTexturePacks, kTextureResolution, kCheatExtraMarkers };
 
 using rows::Kind;
 using rows::Row;
@@ -318,6 +318,7 @@ constexpr Row kCheatRows[] = {
     {Kind::Value, kCheatUnlockAll, "UNLOCK ALL"},
     {Kind::Value, kCheatNoTraffic, "NO TRAFFIC"},
     {Kind::Value, kCheatDragShift, "AUTO SHIFT IN DRAG"},
+    {Kind::Value, kCheatExtraMarkers, "EXTRA MARKER PICKS"},
 };
 
 // the credits' names, an info row's id; as they are, untranslated
@@ -519,7 +520,14 @@ void StepInputRow(int id, int step, char (&text)[64]) {
 // steps the value first when step is not zero
 std::string RowText(int id, int step, Settings& s = Get()) {
     char text[64] = "";
-    if (bool* on = ToggleFlag(s, id)) {
+    if (id == kCheatExtraMarkers) {
+        auto& extra = game::Opt().cheat_extra_markers;
+        if (step) extra = StepRange(int(extra), 0, game::kMaxExtraMarkers, 1, step);
+        if (extra)
+            std::snprintf(text, sizeof(text), "+%u (%u/%u)", extra, game::kBaseMarkerPicks + extra, game::kTotalMarkers);
+        else
+            std::snprintf(text, sizeof(text), "OFF");
+    } else if (bool* on = ToggleFlag(s, id)) {
         Flip(*on, step);
         std::snprintf(text, sizeof(text), "%s", OnOff(*on));
     } else if (!StepDisplayRow(id, step, s, text) && !StepGraphicsRow(id, step, s, text)) {
@@ -559,6 +567,7 @@ void RestoreDefaults(int page) {
         o.cheat_unlock_all = none.cheat_unlock_all;
         o.cheat_drag_shift = none.cheat_drag_shift;
         o.cheat_no_traffic = none.cheat_no_traffic;
+        o.cheat_extra_markers = none.cheat_extra_markers;
         Changed();
         return;
     }
