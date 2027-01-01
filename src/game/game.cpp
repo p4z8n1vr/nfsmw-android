@@ -121,8 +121,10 @@ uint32_t TargetData(uint32_t target) {
 void ApplyGraphicsSwitches() {
     sunset::WeatherState weather;
     const auto* cfg=sunset::Get();
+    // Match the atmosphere scope, including its frozen state behind the
+    // pause menu. Pausing at night must not start the headlight clear timer.
     const bool dynamic=cfg && cfg->dynamic_lights && Opt().texture_packs &&
-        sunset::ReadWeather(weather) && weather.active;
+        !Opt().night_mode && Racing() && sunset::ReadWeather(weather);
     const auto lighting=dynamic?sunset::LocalLightParams(weather):sunset::WeatherVector{};
     g_sunset_headlights_valid=dynamic && lighting[3]==1.f;
     g_sunset_headlights=g_sunset_headlights_valid && weather.world_lights;
@@ -492,7 +494,7 @@ X86_FUNC(sub_000CDA40) {
     const auto* cfg=sunset::Get();
     sunset::WeatherState weather;
     const bool active=cfg && cfg->post_effects && game::Opt().texture_packs &&
-        sunset::ReadWeather(weather) && weather.active;
+        !game::Opt().night_mode && game::Racing() && sunset::ReadWeather(weather);
     if(!active && !game::Opt().night_mode)return __imp__sub_000CDA40(ctx,base);
     const uint32_t obj=ctx.ecx;
     if(!obj || obj>0xfffffe8bu || !mem::IsCommitted(obj+0x170) ||
