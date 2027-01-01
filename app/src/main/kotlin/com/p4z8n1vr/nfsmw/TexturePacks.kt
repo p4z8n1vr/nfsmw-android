@@ -139,8 +139,15 @@ internal object TexturePacks {
                 val base = normal(json).substringBeforeLast('/', "")
                 val binKey = lower[join(base, "textures.bin").lowercase(Locale.ROOT)]
                     ?: throw IOException("TexWizard pack is missing TEXTURES.BIN")
-                val name = base.substringAfterLast('/').ifEmpty { "TexWizard" }
+                // Native config and combined-pack priority use these directory names.
+                val folder = base.substringAfterLast('/')
+                val name = when {
+                    folder.equals("SunSet", true) -> "SunSet"
+                    folder.equals("ReTex", true) -> "ReTex"
+                    else -> folder
+                }
                 val id = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim()
+                if (id.isEmpty() || id.startsWith('.')) throw IOException("Invalid TexWizard pack name")
                 val work = File(root, ".new_$id")
                 val dest = File(root, id)
                 val backup = File(root, ".old_$id")

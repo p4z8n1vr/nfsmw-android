@@ -3788,9 +3788,10 @@ VkImageView VulkanBackend::BindReplacement(int stage, const TextureDesc& d, uint
             rep_cap_ = cap;
         }
     }
-    if (rep_bound_.empty() || d.cube || d.depth != 1 || d.linear) return VK_NULL_HANDLE;
+    if (!game::Opt().texture_packs || rep_bound_.empty() || d.cube || d.depth != 1 || d.linear) return VK_NULL_HANDLE;
     auto it = rep_bound_.find(d.data);
-    if (it == rep_bound_.end() || it->second.width != d.width || it->second.height != d.height) return VK_NULL_HANDLE;
+    if (it == rep_bound_.end() || it->second.width != d.width || it->second.height != d.height ||
+        it->second.format != d.format) return VK_NULL_HANDLE;
     const uint32_t hash = it->second.hash;
     auto have = textures_.find(key);
     Tex* t = have != textures_.end() && have->second.replaced == hash && SameTexture(have->second, d) ? &have->second : nullptr;
@@ -4356,12 +4357,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             const auto& p=*world_map_pair;
             // All three effective resources must belong to the same pack.
             // Never use a companion from a pack overridden by another mod.
-            const std::filesystem::path base=texpacks::PathOf(p.diffuse);
-            const std::filesystem::path normal=texpacks::PathOf(p.normal);
-            const std::filesystem::path specular=texpacks::PathOf(p.specular);
-            const bool complete=!base.empty() && !normal.empty() && !specular.empty() &&
-                base.parent_path()==normal.parent_path() &&
-                base.parent_path()==specular.parent_path();
+            const bool complete=texpacks::SamePack(p.diffuse,p.normal) &&
+                texpacks::SamePack(p.diffuse,p.specular);
             if(!complete){
                 static std::unordered_set<uint32_t> missing;
                 if(missing.insert(p.diffuse).second)

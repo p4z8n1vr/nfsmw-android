@@ -540,7 +540,6 @@ int main(int, char**) {
         texpacks::Load((mods / "textures").string());
     }
     // SunSet configuration is published before the game thread starts.
-    // This milestone does not enable visual effects or execute PC plugins.
     const auto sunset_config = sunset::Load(mods / "textures");
     if (sunset_config.status == sunset::LoadStatus::Ready) {
         LOGR("sunset: configuration ready: %s", sunset_config.message.c_str());

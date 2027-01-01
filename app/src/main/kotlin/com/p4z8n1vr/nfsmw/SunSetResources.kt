@@ -5,7 +5,7 @@ import java.io.IOException
 import java.util.Locale
 import java.util.function.Consumer
 
-/** Archive-local resources for a future native SunSet renderer. Never loads Windows plugins. */
+/** Archive-local resources for the native SunSet renderer. Never loads Windows plugins. */
 internal object SunSetResources {
     private val dataFiles = listOf("Config.yml", "Weather.yml", "SpotLights.yml", "Flares.yml",
         "Meshes.yml", "Textures.yml", "volume.dds")
@@ -84,7 +84,7 @@ internal object SunSetResources {
         val outer = gameRoot.substringBeforeLast('/', "")
         val exhaust = lookup[join(gameRoot, "exhaust.nfsms")] ?: lookup[join(outer, "exhaust.nfsms")]
         if (exhaust != null) copy(exhaust, File(root, "scripts/exhaust.nfsms"))
-        log.accept("pack SunSet: staged original data and shader resources (rendering not enabled)")
+        log.accept("pack SunSet: staged data and shader resources for the native renderer")
         return raw
     }
 }

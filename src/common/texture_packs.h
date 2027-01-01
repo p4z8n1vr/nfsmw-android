@@ -14,12 +14,14 @@ namespace texpacks {
 // a texture the game has loaded that a pack replaces, by its data's guest virtual address
 struct Bound {
     uint32_t hash = 0;
-    uint32_t width = 0, height = 0;  // the game's own, so a reused address with another texture in it is not taken
+    uint32_t width = 0, height = 0, format = 0;  // guest identity at the last lookup
+    bool operator==(const Bound&) const = default;
 };
 
 void Load(const std::string& dir);          // native/texture_packs.cpp, at boot: every pack in dir, a later pack's over an earlier's
 const std::vector<uint32_t>& Hashes();      // what the packs replace, after Load
 std::string PathOf(uint32_t hash);          // the image's file, empty if none
+bool SamePack(uint32_t a, uint32_t b);      // both replacements present and from the same pack
 void Publish(std::unordered_map<uint32_t, Bound>&& bound);  // game thread: where they are now
 uint64_t Generation();                       // bumped by each Publish that changed anything
 void Snapshot(std::unordered_map<uint32_t, Bound>& out, uint64_t& generation);

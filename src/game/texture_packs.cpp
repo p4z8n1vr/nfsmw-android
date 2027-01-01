@@ -151,13 +151,19 @@ void TexturePacksFrame(X86Context& ctx) {
     }
     for (uint32_t hash : hashes) {
         uint32_t info = kernel::CallGuest(ctx, kGetTextureInfo, {hash, 0, 0});
-        if (!info || !mem::IsCommitted(info)) continue;
+        if (!info || info > 0xfffffffcu || !mem::IsCommitted(info) || !mem::IsCommitted(info + 3)) continue;
         uint32_t plat = kernel::R32(info);
-        if (!plat || !mem::IsCommitted(plat + kPlatD3D + 0x14)) continue;
+        if (!plat || plat > 0xffffffdbu || !mem::IsCommitted(plat + kPlatD3D) ||
+            !mem::IsCommitted(plat + kPlatD3D + 0x14)) continue;
         gpu::TextureDesc d;
-        if (!gpu::Describe(plat + kPlatD3D, d) || !d.data || d.cube || d.depth != 1 || d.linear) continue;
-        bound[d.data] = {hash, d.width, d.height};
+        if (!gpu::Describe(plat + kPlatD3D, d) || !d.data || d.cube || d.depth != 1 || d.linear ||
+            gpu::Format(d.format).depth) continue;
+        // More than one name can resolve to a shared placeholder while streaming.
+        // Leave that address on the guest texture until its identity is unique.
+        auto [it, unique] = bound.try_emplace(d.data, texpacks::Bound{hash, d.width, d.height, d.format});
+        if (!unique) it->second = {};
     }
+    std::erase_if(bound, [](const auto& entry) { return !entry.second.width; });
     ctx.eax = saved[0], ctx.ecx = saved[1], ctx.edx = saved[2], ctx.ebx = saved[3], ctx.esi = saved[4],
     ctx.edi = saved[5], ctx.ebp = saved[6];
     // the count as the track streams, every 10 s at most (75 times kEvery presents at 60 fps)
