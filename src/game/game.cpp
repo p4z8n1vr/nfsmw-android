@@ -108,7 +108,7 @@ constexpr uint32_t kEnvMapFace0Target = 0x48B4C0;  // view 0x12's [view + 0x60],
 constexpr uint32_t kSkyMidday = 0x42FDA0, kSkySunset = 0x42FDB0;
 constexpr uint32_t kHorizonHaze = 0x4279D7;
 constexpr uint32_t kHeadlightBeamColor = 0x469B0C;
-inline bool g_vehicle_night = false;
+bool g_vehicle_night = false;
 
 // the colour data of a view's target, [target + 8]'s, as a texture's address reads
 uint32_t TargetData(uint32_t target) {
@@ -619,27 +619,6 @@ X86_FUNC(sub_00257E70) {
     if(!announced){announced=true;LOGR("sunset: car connection scope connected");}
     sunset::CarConnectionScope scope(true);
     __imp__sub_00257E70(ctx,base);
-}
-
-// Arg 4 bit 0 lights the two headlamp markers (0x24ADDC). Forcing arg 5
-// to draw the beam also mirrors every flare, including the brakes (0x24B437).
-// Keep the original pass and exclude the NOS trail and police-only draws.
-X86_EXTERN_FUNC(__imp__sub_0024ABE0);
-X86_FUNC(sub_0024ABE0) {
-    constexpr uint32_t kVehiclePoseReturn = 0x24D025, kDrawBeam = 0x243690;
-    constexpr uint32_t kFrontLamps = 0x03;
-    if (game::g_vehicle_night && kernel::R32(ctx.esp) == kVehiclePoseReturn &&
-        !kernel::R32(ctx.esp + 24)) {
-        kernel::W32(ctx.esp + 16, kernel::R32(ctx.esp + 16) | 1u);
-        // The reflection pass already draws the quad. For the normal pass
-        // use the full pose from 0x24CFB4 and leave space for both matrices.
-        const bool reflection = kernel::R32(ctx.esp + 20) != 0;
-        const uint32_t disabled = kernel::R32(ctx.ecx + 0x1634);
-        const uint32_t next = kernel::R32(0x4808C8), end = kernel::R32(0x4808CC);
-        if (!reflection && (disabled & kFrontLamps) != kFrontLamps && next && uint64_t(next) + 2 * 64 < end)
-            kernel::CallGuest(ctx, kDrawBeam, {kernel::R32(ctx.esp + 4), kernel::R32(ctx.esp + 12), 0});
-    }
-    __imp__sub_0024ABE0(ctx, base);
 }
 
 // A sky layer's draw (0x244B70, cdecl: the view, the layer) takes its colour from 0x42FE00 (r, g, b, a). The frame's

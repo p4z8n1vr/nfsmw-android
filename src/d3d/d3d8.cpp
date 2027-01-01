@@ -16,6 +16,7 @@
 #include "common/game_font.h"
 #include "common/options.h"
 #include "core/diag.h"
+#include "d3d/glow.h"
 #include "d3d/gpu_frame.h"
 #include "gpu/backend.h"
 #include "sunset_atmosphere.h"
@@ -1695,6 +1696,59 @@ uint32_t VertexBytes() {
 
 uint32_t g_push_begin = 0;
 }  // namespace
+
+// Soft, additive discs in one immediate draw. Use the scene's viewport and
+// depth buffer, leaving the guest's shaders, blend state and target alpha alone.
+void d3d::DrawGlows(std::span<const Glow> glows) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (!g_backend || glows.empty()) return;
+    SyncDeferred();
+    if (!g_state.rt.data || !g_state.zs.data) return;
+
+    struct Vertex { float x, y, z, rhw; uint32_t color; };
+    static constexpr float circle[][2] = {
+        {1,0}, {.866f,.5f}, {.5f,.866f}, {0,1}, {-.5f,.866f}, {-.866f,.5f},
+        {-1,0}, {-.866f,-.5f}, {-.5f,-.866f}, {0,-1}, {.5f,-.866f}, {.866f,-.5f}
+    };
+    constexpr size_t per_disc = std::size(circle) * 3;
+    const auto& v = g_state.viewport;
+    const float hw = v.w * 0.5f, hh = v.h * 0.5f;
+    static std::vector<Vertex> vertices;
+    vertices.clear();
+    glows = glows.first(std::min(glows.size(), kUpHalf / (per_disc * sizeof(Vertex))));
+    vertices.reserve(glows.size() * per_disc);
+    for (const auto& g : glows) {
+        const float x = v.x + (1 + g.x) * hw, y = v.y + (1 - g.y) * hh;
+        const float z = v.min_z + g.z * (v.max_z - v.min_z);
+        const float rx = g.rx * hw, ry = g.ry * hh;
+        Vertex prev{x + rx, y, z, 1, 0xFF000000};
+        for (size_t i = 1; i <= std::size(circle); ++i) {
+            const auto& dir = circle[i % std::size(circle)];
+            Vertex next{x + rx * dir[0], y + ry * dir[1], z, 1, 0xFF000000};
+            vertices.push_back({x, y, z, 1, 0xFF000000 | g.rgb});
+            vertices.push_back(prev);
+            vertices.push_back(next);
+            prev = next;
+        }
+    }
+
+    static gpu::State s{};
+    s.viewport = v;
+    s.rt = g_state.rt;
+    s.zs = g_state.zs;
+    s.zscale = g_state.zscale;
+    s.vs_handle = 0x44;  // XYZRHW | DIFFUSE
+    s.tss[0][gpu::kTssColorOp] = 1;  // untextured
+    s.rs[gpu::kRsZEnable] = 1;
+    s.simple[gpu::kMZFunc / 4] = 0x203;  // LEQUAL, no writes
+    s.simple[gpu::kMBlendEnable / 4] = 1;
+    s.simple[gpu::kMSrcBlend / 4] = s.simple[gpu::kMDestBlend / 4] = 1;
+    s.simple[gpu::kMBlendOp / 4] = 0x8006;  // ADD
+    s.simple[gpu::kMColorWriteEnable / 4] = 0x00010101;
+    s.streams[0] = {UpVertices(vertices.data(), uint32_t(vertices.size() * sizeof(Vertex))), sizeof(Vertex)};
+    g_backend->Draw(s, 5, 0, uint32_t(vertices.size()), nullptr);
+    LOG_FIRST(1, "d3d: vehicle lamp glows=%zu viewport=%ux%u", glows.size(), v.w, v.h);
+}
 
 // Begin/End immediate mode. Titles inline Begin and the vertex data calls, so their commands are read from the
 // scratch buffer.
