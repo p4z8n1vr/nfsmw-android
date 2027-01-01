@@ -29,7 +29,8 @@ FogUniform MakeFogUniform(const FogParams& params, float guest_start, float gues
 float RemapFogAmount(float amount, const FogUniform& fog) noexcept;
 std::string FogPixelHlsl(std::string source, bool no_fog = false);
 
-// Current ambient/diffuse and clear-noon ambient/diffuse, respectively.
+// Current ambient/diffuse and reference ambient/diffuse, respectively.
+// Only the diffuse part of the clear-noon reference fades at night.
 // [0].w marks valid energy; all other w lanes are reserved.
 using DirectionalEnergy = std::array<WeatherVector,4>;
 // sun, camera right/down/forward, pixel viewport, then four energy vectors.

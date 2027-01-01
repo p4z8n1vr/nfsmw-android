@@ -542,9 +542,10 @@ X86_FUNC(sub_000C1BD0) {
     float saved[] = {r, g, b};
     float luma = 0.299f * saved[0] + 0.587f * saved[1] + 0.114f * saved[2];
     if (game::Opt().night_mode) {
-        r = 0.15f * luma;
-        g = 0.32f * luma;
-        b = 0.68f * luma;
+        // Keep a cool tint with enough midtone contrast to see unlit asphalt.
+        r = 0.34f * luma;
+        g = 0.50f * luma;
+        b = 0.80f * luma;
     } else {
         r = g = b = luma;
     }

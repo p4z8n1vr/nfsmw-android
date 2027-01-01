@@ -9,6 +9,14 @@ bool Range(float start,float end) noexcept {
     return std::isfinite(start)&&std::isfinite(end)&&start>=0&&end>start+1.f&&end<=100000.f;
 }
 float Sat(float x) noexcept { return std::clamp(x,0.f,1.f); }
+// Comparing moonlit asphalt to the full overhead sun makes upward-facing
+// surfaces much darker than walls. Fade out most of that reference sunlight
+// between the horizon and SunSet's night keyframes at 0.20 and 0.80.
+float NightDiffuseReduction(double time) noexcept {
+    if (!std::isfinite(time)) return 0.f;
+    const float t = Sat(float((std::abs(time - .5) - .25) / .05));
+    return .8f * t * t * (3.f - 2.f * t);
+}
 bool ReplaceOne(std::string& s,const std::string& from,const std::string& to) {
     auto p=s.find(from);
     if(p==std::string::npos||s.find(from,p+from.size())!=std::string::npos)return false;
@@ -27,14 +35,16 @@ FogParams BuildFog(const WeatherState& w) noexcept {
 WorldLightTint BuildWorldLightTint(const WeatherState& w) noexcept {
     constexpr WorldLightTint neutral{1.f,1.f,1.f,0.f};
     const auto energy = WorldLightEnergy(w);
-    const auto& reference = w.clear_noon_light;
-    for (size_t i=0; i<3; ++i)
-        if (!std::isfinite(reference[i]) || reference[i]<=.0001f ||
+    const float reduction = NightDiffuseReduction(w.time);
+    WorldLightTint result=neutral;
+    for (size_t i=0; i<3; ++i) {
+        // Match the diffuse weight in WorldLightEnergy on non-directional draws.
+        const float reference = w.clear_noon_light[i] - .35f * reduction * w.clear_noon_diffuse[i];
+        if (!std::isfinite(reference) || reference<=.0001f ||
             !std::isfinite(energy[i]) || energy[i]<0.f)
             return neutral;
-    WorldLightTint result=neutral;
-    for (size_t i=0; i<3; ++i)
-        result[i]=std::clamp(energy[i]/reference[i],.08f,1.6f);
+        result[i]=std::clamp(energy[i]/reference,.08f,1.6f);
+    }
     return result;
 }
 WorldLightTint BuildCarLightTint(const CarLightSample& now,const CarLightSample& noon) noexcept {
@@ -81,6 +91,7 @@ DirectionalEnergy BuildDirectionalEnergy(const WeatherState& w) noexcept {
     DirectionalEnergy e{};
     const auto total=WorldLightEnergy(w);
     const auto diffuse=WorldDiffuseEnergy(w);
+    const float reference_scale = 1.f - NightDiffuseReduction(w.time);
     for(size_t i=0;i<3;++i){
         const float ambient=total[i]-.35f*diffuse[i];
         const float ref=w.clear_noon_light[i]-.35f*w.clear_noon_diffuse[i];
@@ -91,7 +102,7 @@ DirectionalEnergy BuildDirectionalEnergy(const WeatherState& w) noexcept {
         e[0][i]=std::max(ambient,0.f);
         e[1][i]=diffuse[i];
         e[2][i]=ref;
-        e[3][i]=w.clear_noon_diffuse[i];
+        e[3][i]=w.clear_noon_diffuse[i]*reference_scale;
     }
     e[0][3]=1.f;
     return e;
