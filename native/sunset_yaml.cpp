@@ -4,6 +4,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <fstream>
 #include <cstdio>
 #include <utility>
@@ -110,8 +111,26 @@ LoadResult Load(const std::filesystem::path& texture_root) {
              int(candidate->post_rays),int(candidate->post_present_experimental));
         ec.clear();
         candidate->dynamic_lights=!std::filesystem::is_regular_file(root/"dynamic-lights-off",ec);
-        LOGR("sunset: dynamic lights %s; unmasked prelit rules=%zu; night shadows=%d",
-             candidate->dynamic_lights?"enabled":"disabled",candidate->emissive_rules.size(),
+        size_t masked = 0;
+        if (candidate->dynamic_lights) {
+            // Do this once, off the draw path. A missing private mask only
+            // disables its own rule, even if another pack has the same hash.
+            std::erase_if(candidate->emissive_rules, [&](const EmissiveRule& rule) {
+                if (!rule.mask_hash) return false;
+                std::ifstream input(rule.mask_path, std::ios::binary | std::ios::ate);
+                const auto bytes = input.tellg();
+                DdsHeader header{};
+                if (bytes < 128 || !input.seekg(0).read(reinterpret_cast<char*>(header.data()), header.size()) ||
+                    !ValidLightMask(header, uint64_t(bytes))) {
+                    LOGW("sunset: skipping %s, missing or invalid mask %08X", rule.name.c_str(), rule.mask_hash);
+                    return true;
+                }
+                ++masked;
+                return false;
+            });
+        }
+        LOGR("sunset: dynamic lights %s; rules=%zu masked=%zu; night shadows=%d",
+             candidate->dynamic_lights?"enabled":"disabled",candidate->emissive_rules.size(),masked,
              int(candidate->disable_night_shadows));
         // Diagnostics never affect whether a valid SunSet installation loads.
         ec.clear();

@@ -38,6 +38,9 @@ struct EmissiveRule {
     std::array<float,3> color{};
     float brightness=0;
     bool always_on=false, ignore_weather=false;
+    bool use_vertex_color=false;
+    uint32_t mask_hash=0;
+    std::filesystem::path mask_path;
 };
 struct VehicleLightProfile {
     std::array<float,3> color{1.f,1.f,1.f};

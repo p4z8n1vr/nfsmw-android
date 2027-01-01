@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -25,24 +26,37 @@ inline uint32_t DdsWord(const DdsHeader& h,size_t p) noexcept {
     return uint32_t(h[p]) | uint32_t(h[p+1])<<8 |
            uint32_t(h[p+2])<<16 | uint32_t(h[p+3])<<24;
 }
-inline uint64_t NormalResourceBytes(const NormalResource& r) noexcept {
+inline uint64_t BcDdsBytes(uint32_t w, uint32_t h, uint32_t mips, uint32_t fourcc) noexcept {
     uint64_t bytes=128;
-    uint32_t w=r.width,h=r.height;
-    const uint32_t block=r.fourcc==0x31545844u?8:16;
-    for(uint32_t i=0;i<r.mips;++i){
+    const uint32_t block=fourcc==0x31545844u?8:16;
+    for(uint32_t i=0;i<mips;++i){
         bytes+=uint64_t((w+3)/4)*((h+3)/4)*block;
         w=w>1?w/2:1; h=h>1?h/2:1;
     }
     return bytes;
 }
+inline uint64_t NormalResourceBytes(const NormalResource& r) noexcept {
+    return BcDdsBytes(r.width, r.height, r.mips, r.fourcc);
+}
 // Verify the importer-produced legacy BC DDS header and complete mip payload.
-// This does not assert that a texture's RGB channels have a particular encoding.
+inline bool ValidBcHeader(const DdsHeader& h, uint32_t fourcc) noexcept {
+    return DdsWord(h,0)==0x20534444u && DdsWord(h,4)==124 && DdsWord(h,76)==32 &&
+        (DdsWord(h,80)&4u)!=0 && DdsWord(h,84)==fourcc && DdsWord(h,112)==0;
+}
 inline bool ValidNormalResource(const NormalResource& r,const DdsHeader& h,
                                 uint64_t bytes) noexcept {
-    return DdsWord(h,0)==0x20534444u && DdsWord(h,4)==124 &&
-        DdsWord(h,12)==r.height && DdsWord(h,16)==r.width &&
-        DdsWord(h,28)==r.mips && DdsWord(h,76)==32 &&
-        (DdsWord(h,80)&4u)!=0 && DdsWord(h,84)==r.fourcc &&
-        DdsWord(h,112)==0 && bytes==NormalResourceBytes(r);
+    return ValidBcHeader(h,r.fourcc) && DdsWord(h,12)==r.height && DdsWord(h,16)==r.width &&
+        DdsWord(h,28)==r.mips && bytes==NormalResourceBytes(r);
+}
+
+// The SunSet window and sign masks are single-surface BC1 textures.
+// They include partial mip chains, down to 16x16 on the larger facades.
+inline bool ValidLightMask(const DdsHeader& h, uint64_t bytes) noexcept {
+    const uint32_t w = DdsWord(h, 16), height = DdsWord(h, 12), mips = DdsWord(h, 28);
+    if (!std::has_single_bit(w) || !std::has_single_bit(height) || w > 1024 || height > 1024 ||
+        !mips || mips > std::bit_width(w > height ? w : height) ||
+        (mips > 1 && !(DdsWord(h, 8) & 0x20000))) return false;
+    constexpr uint32_t bc1 = 0x31545844;
+    return ValidBcHeader(h, bc1) && bytes == BcDdsBytes(w, height, mips, bc1);
 }
 } // namespace sunset

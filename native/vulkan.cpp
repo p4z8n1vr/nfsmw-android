@@ -3600,7 +3600,7 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
         if (car_material && !src.empty()) src=sunset::CarMaterialPixelHlsl(std::move(src));
         if (world_map_probe && !src.empty()) {
             const unsigned mode=world_map_probe;
-            if(mode==17 || mode==18)src=sunset::EmissivePixelHlsl(std::move(src),mode);
+            if(mode>=17 && mode<=22)src=sunset::EmissivePixelHlsl(std::move(src),mode);
             else if(mode==10 || mode==11)
                 src=sunset::WetWorldPixelHlsl(sunset::WorldMapProbePixelHlsl(std::move(src),mode-5));
             else if(mode>=12 && mode<=14)
@@ -3609,8 +3609,8 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh,
             else src=sunset::WorldMapProbePixelHlsl(std::move(src),mode);
         }
         if (src.empty()) { sh.ps = VK_NULL_HANDLE; return; }
-    } else if(world_map_probe==19){
-        src=sunset::EmissivePixelHlsl(std::move(src),19);
+    } else if(world_map_probe==19 || world_map_probe==22){
+        src=sunset::EmissivePixelHlsl(std::move(src),world_map_probe);
         if(src.empty()){sh.ps=VK_NULL_HANDLE;return;}
     } else if(world_map_probe==15 || world_map_probe==16){
         src=sunset::WetReflectionPixelHlsl(std::move(src),world_map_probe==16);
@@ -3910,7 +3910,7 @@ VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash, const std::filesyste
     ++g_perf.texes;
     tx.frame=presents_+1;
     LOGR("sunset: %s uploaded hash=%08X size=%ux%u levels=%u format=%u",
-         color_lut?"post LUT":original.empty()?"world map probe":"car normal map",hash,im->w,im->h,tx.levels,unsigned(tx.fmt));
+         color_lut?"post LUT":original.empty()?"world map probe":"private material",hash,im->w,im->h,tx.levels,unsigned(tx.fmt));
     auto view=tx.img.view;
     textures_.emplace(key,std::move(tx));
     return view;
@@ -4032,7 +4032,7 @@ bool VulkanBackend::BindStageTextures(const State& s, DrawTextures& stages) {
     // a stage without a texture reads a black one of its kind
     for (int i = 0; i < 4; i++) {
         if (stages.view[i]) continue;
-        if(stages.material_trace)stages.material_dummy[i]=true;
+        stages.material_dummy[i]=true;
         uint8_t kind = stages.info[i].kind;
         stages.view[i] = dummy_[kind == kTex3D ? 1 : kind == kTexCube ? 2 : 0].view;
         if (stages.info[i].shadow) stages.info[i].shadow = 0;
@@ -4556,19 +4556,30 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     const sunset::EmissiveRule* emission_rule=nullptr;
     sunset::WeatherVector emission{};
     bool emissive_draw=false;
+    VkImageView emission_mask=VK_NULL_HANDLE;
+    // Multi-stage materials are eligible only on an identified directional
+    // world draw with a projected diffuse in slot 0. Keep the one-stage prelit path.
+    const bool light_layout=pk.tex_modes==1u ||
+        (directional && SimpleState(s,kMZWriteEnable) && (pk.tex_modes&31u)==1u);
     if(pipe && stages.emissive_trace && material_cfg && !sky && !car_lighting &&
        !world_map_view && !wet_reflection && !sub_h && draw_ds_ &&
        a.topology==Topology::Triangles && s.rs[kRsZEnable] &&
-       pk.programmable && pk.tex_modes==1u && pk.tex[0].kind==kTex2D &&
-       !pk.tex[0].rect && !pk.tex[0].shadow && !stages.rt[0] &&
+       pk.programmable && light_layout && pk.tex[0].kind==kTex2D &&
+       !pk.tex[0].rect && !pk.tex[0].shadow && !pk.tex[0].flags &&
+       !stages.rt[0] && !stages.material_dummy[0] &&
        stages.material_data[0] && !SimpleState(s,kMBlendEnable)){
         emission_rule=sunset::MatchEmissive(*material_cfg,stages.material_data[0],
             stages.material_w[0],stages.material_h[0],stages.material_format[0]);
         if(emission_rule){
             emission=sunset::EmissiveEnergy(*emission_rule,s.sunset_local_lights);
-            if(emission[3]==1.f){
-                const unsigned mode=weather_fog?(directional?18u:17u):19u;
-                const uint64_t identity=Hash(&pk,sizeof(pk))^(0x53534c4954473031ull+mode);
+            if(emission[3]==1.f && emission_rule->mask_hash){
+                emission_mask=BindWorldMapProbe(emission_rule->mask_hash,emission_rule->mask_path);
+                if(gpu_failed_)return;
+            }
+            if(emission[3]==1.f && (!emission_rule->mask_hash || emission_mask)){
+                emission[3]=emission_rule->use_vertex_color?1.f:0.f;
+                const unsigned mode=(weather_fog?(directional?18u:17u):19u)+(emission_mask?3u:0u);
+                const uint64_t identity=Hash(&pk,sizeof(pk))^(0x53534c4954473100ull+mode);
                 static std::unordered_set<uint64_t> failed;
                 if(!failed.contains(identity)){
                     DrawShaders next=sh;
@@ -4735,7 +4746,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         samplers[0]=samplers[1]=sky_panorama_sampler_;
     }
     if(world_map_view)stages.view[3]=world_map_view;
-    VkDescriptorSet set = Set(stages.view, samplers,car_normal_view?car_normal_view:world_specular_view);
+    const VkImageView auxiliary=emissive_draw?emission_mask:car_normal_view?car_normal_view:world_specular_view;
+    VkDescriptorSet set = Set(stages.view, samplers,auxiliary);
     if(!set)return;
 
     // the rendering
@@ -4798,8 +4810,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if(emissive_draw && emission_rule){
         static std::unordered_set<uint32_t> shown;
         if(shown.insert(emission_rule->hash).second)
-            LOGR("sunset: emissive draw recorded name=%s hash=%08X rgb=%.3f/%.3f/%.3f fog=%d",
-                emission_rule->name.c_str(),emission_rule->hash,
+            LOGR("sunset: emissive draw recorded name=%s hash=%08X mask=%08X rgb=%.3f/%.3f/%.3f fog=%d",
+                emission_rule->name.c_str(),emission_rule->hash,emission_rule->mask_hash,
                 double(emission[0]),double(emission[1]),double(emission[2]),int(use_fog));
     }
     if(wet_world || wet_car || wet_reflection){

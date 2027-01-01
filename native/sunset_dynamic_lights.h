@@ -8,6 +8,19 @@
 #include <string_view>
 
 namespace sunset {
+// SunSet 1.15.2 names two replacement images and two masks as the
+// material. GetTextureInfo still uses the original Xbox diffuse names.
+inline constexpr std::string_view GuestLightTexture(std::string_view name) noexcept {
+    if (name == "ARC_FLATTHINTOWER_A_RB_R") return "ARC_FLATTHINTOWER_A_RB";
+    if (name == "LICENSEPLATE_T") return "LICENSEPLATE";
+    if (name == "ARC_CAMPUS_RESIDENCE1_M") return "ARC_CAMPUS_RESIDENCE1";
+    if (name == "ARC_FANCYBUILDINGB_M") return "ARC_FANCYBUILDINGB";
+    return name;
+}
+inline constexpr bool IsWindowMask(std::string_view mask) noexcept {
+    return mask.ends_with("_M") && (mask.starts_with("ARC_") || mask.starts_with("PAN_"));
+}
+
 // Original texture name hash; literal 0x-prefixed rules use their numeric ID.
 inline uint32_t LightTextureHash(std::string_view name) noexcept {
     if(name.starts_with("0x") || name.starts_with("0X")){
@@ -94,21 +107,33 @@ inline bool LightReplace(std::string& s,std::string_view a,std::string_view b){
     s.replace(p,a.size(),b);
     return true;
 }
-// 17=ordinary fog, 18=directional fog, 19=guest prelit without weather fog.
-// Keep guest alpha, lighting and fog; provide an emissive floor, rather than
-// lighting the entire world or adding fabricated point lights.
-inline std::string EmissivePixelHlsl(std::string s,unsigned mode){
-    if(mode<17||mode>19)return {};
-    const std::string field=mode==17?"    float4 sunset_world_light;\n":
-        mode==18?"    float4 sunset_directional[9];\n":"    float4 vattr[16];\n";
-    if(!LightReplace(s,field,field+"    float4 ssEmission;\n"))return {};
-    if(mode==19){
-        if(!LightReplace(s,"alphatest(outc.a);\n",
-            "alphatest(outc.a);\noutc.rgb=max(outc.rgb,max(outc.rgb,0)*ssEmission.rgb);\n"))return {};
-        return s;
+// Modes 17..19 use fog, directional fog and prelit respectively. Modes
+// 20..22 add a private mask at t8 without replacing any guest sampler.
+inline std::string EmissivePixelHlsl(std::string s, unsigned mode) {
+    if (mode < 17 || mode > 22) return {};
+    const bool masked = mode >= 20;
+    if (masked) mode -= 3;
+    const std::string field = mode == 17 ? "    float4 sunset_world_light;\n" :
+        mode == 18 ? "    float4 sunset_directional[9];\n" : "    float4 vattr[16];\n";
+    if (!LightReplace(s, field, field + "    float4 ssEmission;\n")) return {};
+
+    // Capture the original projected sample before any texture register
+    // writes or alpha kills. Only the light term uses the optional vertex tint.
+    const std::string fetch = "float4 t0 = tex0.Sample(smp0, (tc0.xy / tc0.w) + texsize[0].zw);\n";
+    std::string light = "float3 ssLight = saturate(t0.rgb) * ssEmission.rgb * lerp(float3(1,1,1), saturate(v0.rgb), ssEmission.w);\n";
+    if (masked) {
+        const std::string tex = "Texture2D tex0 : register(t0);\n";
+        if (!LightReplace(s, tex, tex + "Texture2D ssLightMask : register(t8);\n")) return {};
+        light += "ssLight *= ssLightMask.Sample(smp0, (tc0.xy / tc0.w) + texsize[0].zw).r;\n";
     }
-    const std::string base=mode==17?"max(r0.rgb,0)*sunset_world_light.rgb":"max(r0.rgb,0)*ssWorldTint";
-    if(!LightReplace(s,base,"max("+base+",max(r0.rgb,0)*ssEmission.rgb)"))return {};
+    if (!LightReplace(s, fetch, fetch + light)) return {};
+    if (mode == 19) {
+        if (!LightReplace(s, "alphatest(outc.a);\n",
+            "alphatest(outc.a);\noutc.rgb = max(outc.rgb, ssLight);\n")) return {};
+    } else {
+        const std::string base = mode == 17 ? "max(r0.rgb,0)*sunset_world_light.rgb" : "max(r0.rgb,0)*ssWorldTint";
+        if (!LightReplace(s, base, "max(" + base + ",ssLight)")) return {};
+    }
     return s;
 }
 } // namespace sunset

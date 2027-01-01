@@ -1,7 +1,9 @@
 #include "sunset_config.h"
 #include "sunset_dynamic_lights.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <initializer_list>
 #include <locale>
 #include <sstream>
@@ -171,22 +173,36 @@ void Validate(Config& c) {
     });
     Section("Textures.yml", [&] {
         c.emissive_rules.clear();
+        const auto& glow = c.settings.At("WindowGlow");
+        const bool override_windows = glow.At("Override").Boolean();
+        const auto window_color = Vector(glow.At("Color"), 3);
+        const float window_power = glow.At("Power").Number();
         for (const auto& node : c.textures.At("Textures").Sequence()) {
-            Texts(node, {"Name", "Mask"}); Numbers(node, {"Brightness"}); Vectors(node, {"Color"}, 3);
-            Booleans(node, {"AlwaysOn", "Prelit", "IgnoreWeather", "UseVertexColor"});
-            // Only unmasked prelit surfaces have a safe single-texture
-            // compatibility path. Preserve masked/vertex-specific PC rules.
-            if(node.At("Prelit").Boolean() && node.At("Mask").Text().empty()){
-                EmissiveRule r;
-                r.name=node.At("Name").Text();
-                r.hash=LightTextureHash(r.name);
-                const auto rgb=Vector(node.At("Color"),3);
-                for(size_t i=0;i<3;++i)r.color[i]=rgb[i];
-                r.brightness=node.At("Brightness").Number();
-                r.always_on=node.At("AlwaysOn").Boolean();
-                r.ignore_weather=node.At("IgnoreWeather").Boolean();
-                if(r.hash && r.brightness>=0)c.emissive_rules.push_back(std::move(r));
+            EmissiveRule r;
+            r.name = node.At("Name").Text();
+            const auto& mask = node.At("Mask").Text();
+            const bool prelit = node.At("Prelit").Boolean();
+            r.always_on = node.At("AlwaysOn").Boolean();
+            r.ignore_weather = node.At("IgnoreWeather").Boolean();
+            r.use_vertex_color = node.At("UseVertexColor").Boolean();
+            auto rgb = Vector(node.At("Color"), 3);
+            r.brightness = node.At("Brightness").Number();
+            r.hash = LightTextureHash(GuestLightTexture(r.name));
+            if (!mask.empty()) {
+                r.mask_hash = LightTextureHash(mask);
+                if (!r.mask_hash) continue; // A broken mask must never light the entire surface.
+                char file[13];
+                std::snprintf(file, sizeof(file), "%08x.dds", r.mask_hash);
+                r.mask_path = c.resource_root / "textures" / file;
+                if (override_windows && IsWindowMask(mask)) {
+                    rgb = window_color;
+                    r.brightness = window_power;
+                }
+            } else if (!prelit) {
+                continue;
             }
+            std::copy(rgb.begin(), rgb.end(), r.color.begin());
+            if (r.hash && r.brightness >= 0) c.emissive_rules.push_back(std::move(r));
         }
     });
 }
