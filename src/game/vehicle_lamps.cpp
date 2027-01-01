@@ -17,7 +17,7 @@ extern bool g_vehicle_night;  // ApplyGraphicsSwitches, manual night or SunSet
 namespace {
 using kernel::R32;
 
-constexpr uint32_t kFront = 0x03, kStop = 0x20;
+constexpr uint32_t kFront = 0x03, kRear = 0x18, kStop = 0x20;
 
 // CarRenderInfo builds a circular list from the fitted parts at 0x255240.
 // Match the hashes and individual on/off bits used at 0x24AE25..0x24B31C.
@@ -31,6 +31,23 @@ uint32_t LampBit(uint32_t hash) {
         default: return 0;
     }
 }
+
+// Some stock bodies have lamps in the body mesh with no marker on the
+// fitted parts. Approximate their centres in metres from KIT00_BODY, keyed
+// by the CarTypeInfo name hash (GLOBALB, record +0x50). Positive Y is left.
+struct LampPair {
+    uint32_t model, left;
+    float x, y, z;
+};
+constexpr LampPair kBodyLamps[] = {
+    {0x0000DC00, 0x01,  1.94f, 0.58f, 0.32f},  // RX7
+    {0x5412F6B2, 0x01,  2.23f, 0.66f, 0.51f},  // CAMARO
+    {0x28C62141, 0x01,  2.55f, 0.70f, 0.51f},  // COPMIDSIZEINT
+    {0x28C62141, 0x08, -2.33f, 0.64f, 0.61f},
+    {0x001C9AAD, 0x08, -4.40f, 0.53f, 0.59f},  // SEMI
+    {0x0015F5BB, 0x08, -3.90f, 0.90f, 0.62f},  // GARB
+    {0x19E0D7FC, 0x08, -2.95f, 0.93f, 0.62f},  // TRAFAMB
+};
 
 struct LampBatch {
     uint32_t view = 0;
@@ -53,24 +70,18 @@ struct LampBatch {
         float body[16];
         std::memcpy(body, kernel::HostPtr(pose), sizeof(body));
         const uint32_t active = R32(car + 0x1630);
-        const uint32_t head = car + 0x114;
-        uint32_t node = R32(head);
-        for (unsigned i = 0; node != head && i < 64; ++i, node = R32(node)) {
-            if (!node || node > UINT32_MAX - 0x1B || !mem::IsCommitted(node) || !mem::IsCommitted(node + 0x1B)) break;
-            const uint32_t bit = LampBit(R32(node + 8));
-            if (!bit || (disabled & bit) || (bit == kStop && !(active & bit))) continue;
-
-            float local[3], world[3], p[3], forward[3];
-            std::memcpy(local, kernel::HostPtr(node + 0x10), sizeof(local));
+        auto add = [&](uint32_t bit, float lx, float ly, float lz) {
+            if ((disabled & bit) || (bit == kStop && !(active & bit))) return;
+            float world[3], p[3], forward[3];
             for (int j = 0; j < 3; ++j)
-                world[j] = body[12+j] + local[0]*body[j] + local[1]*body[4+j] + local[2]*body[8+j];
+                world[j] = body[12+j] + lx*body[j] + ly*body[4+j] + lz*body[8+j];
             for (int j = 0; j < 3; ++j) {
                 const float* row = camera + j*4;
                 p[j] = row[0]*world[0] + row[1]*world[1] + row[2]*world[2] + row[3];
                 forward[j] = row[0]*body[0] + row[1]*body[1] + row[2]*body[2];
             }
             const float w = p[2];
-            if (!(w > 0.4f && w < 140.f)) continue;
+            if (!(w > 0.4f && w < 140.f)) return;
             const bool front = bit & kFront;
             const float facing = (front ? -1.f : 1.f) *
                 (p[0]*forward[0] + p[1]*forward[1] + w*forward[2]) / std::sqrt(p[0]*p[0] + p[1]*p[1] + w*w);
@@ -78,7 +89,7 @@ struct LampBatch {
             const float x = p[0]*sx, y = -p[1]*sy;
             // Pull the glow just clear of the glass. Keep the scene's depth test.
             const float z = projection[10] + projection[11]/(w - 0.14f);
-            if (!(facing > 0 && std::abs(x) < 1.2f && std::abs(y) < 1.2f && z >= 0 && z <= 1)) continue;
+            if (!(facing > 0 && std::abs(x) < 1.2f && std::abs(y) < 1.2f && z >= 0 && z <= 1)) return;
             const float gain = std::min(1.f, 2.f*facing) * std::min(1.f, (140.f-w)/60.f);
             auto glow = [&](float rx, float ry, uint32_t rgb) {
                 auto channel = [&](unsigned shift) { return uint32_t(((rgb >> shift) & 255) * gain) << shift; };
@@ -98,6 +109,31 @@ struct LampBatch {
                 glow(0.13f, 0.075f, 0xB00903);
                 glow(0.23f, 0.18f, 0x380300);
             }
+        };
+
+        uint32_t found = 0;
+        const uint32_t head = car + 0x114;
+        uint32_t node = R32(head);
+        for (unsigned i = 0; node != head && i < 64; ++i, node = R32(node)) {
+            if (!node || node > UINT32_MAX - 0x1B || !mem::IsCommitted(node) || !mem::IsCommitted(node + 0x1B)) break;
+            const uint32_t bit = LampBit(R32(node + 8));
+            if (!bit) continue;
+            found |= bit;
+            float local[3];
+            std::memcpy(local, kernel::HostPtr(node + 0x10), sizeof(local));
+            add(bit, local[0], local[1], local[2]);
+        }
+
+        // A real marker always wins, including one on an aftermarket kit.
+        if ((found & (kFront | kRear)) == (kFront | kRear)) return;
+        const uint32_t type = R32(car + 0x94);
+        if (!type || type > UINT32_MAX - 0x53 || !mem::IsCommitted(type + 0x50)) return;
+        const uint32_t model = R32(type + 0x50);
+        for (const auto& pair : kBodyLamps) {
+            if (pair.model != model) continue;
+            if (!(found & pair.left)) add(pair.left, pair.x, pair.y, pair.z);
+            const uint32_t right = pair.left << 1;
+            if (!(found & right)) add(right, pair.x, -pair.y, pair.z);
         }
     }
 };
