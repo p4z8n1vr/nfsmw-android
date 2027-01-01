@@ -4,16 +4,17 @@
 #include <string>
 #include <string_view>
 namespace sunset {
-// Exact destination hashes from ReTex 2.02 meta.json. Complete explicit
-// diffuse/_NORMAL/_SPEC pairs; shader and effective pack checks remain required.
-// This is a resource pairing, not a claim about normal/specular encoding.
+// ReTex 2.02 destination hashes. A zero specular hash denotes a material
+// authored with only a normal map. All declared maps must come from one pack.
 struct WorldMapPair {
     const char* name;
     uint32_t diffuse, normal, specular;
 };
-inline constexpr std::array<WorldMapPair,50> kWorldMapPairs{{
+inline constexpr std::array<WorldMapPair,53> kWorldMapPairs{{
     {"ARC_COURTGD_02",0x05dbf74du,0x623fe275u,0xcb718837u},
     {"ARC_BS_TILES_01",0x6e7dfea9u,0x351c8a51u,0x140a8913u},
+    // Both Xbox tile names map to the same RETEX_BS_TILES_01 image.
+    {"ARC_BS_TILES_02",0x6e7dfeaau,0x351c8a51u,0x140a8913u},
     {"TRNS_ALL_LZ_PAVEMENTA_WDIAL_01",0xb8c6da93u,0x63ad9afbu,0x06eb673du},
     {"TRNS_ALL_LZ_PAVEMENTB_WDIAL_01",0xbcd16bb4u,0xf6877cfcu,0xaa32d4feu},
     {"TRNS_ALL_LZ_PAVEMENTA_YDIAL_01",0x914a8455u,0xaa3c767du,0xa5a97a3fu},
@@ -56,7 +57,10 @@ inline constexpr std::array<WorldMapPair,50> kWorldMapPairs{{
     {"TRNS_COBBLEA_LC_COBBLEA_CURBA_01",0x07a4f3eeu,0xf5fc3ff6u,0x75c69178u},
     {"TER_COBBLE1",0x8730aa81u,0xa24c7329u,0x45fa5bebu},
     {"TER_COBBLE2",0x8730aa82u,0x8e8e480au,0x484f848cu},
+    // This texture uses the shorter _NOR suffix in both the pack and the Xbox TPK.
+    {"MD_GRASSYTILE1024",0x9717031du,0x8322b7ebu,0xe77c7607u},
     {"TRN_OLDCONCRETE_SIMPLE",0x032ea50du,0x9d8d9835u,0x3856cdf7u},
+    {"TRN_PAINTEDCONCRETE",0x7e39544au,0x558d20d2u,0u},
     {"ARC_CAMPUS_PKD_LOT",0x2f8824a9u,0xec7ff051u,0xaf5c6f13u},
     {"ARC_CAMPUS_PKD_STALLS",0x8747c92du,0x35b0d855u,0x786b8617u},
     {"TRNS_GRUNGA_LD_GRUNGA_01",0xa11b04fbu,0xed2d0063u,0x2f0252a5u},
@@ -95,10 +99,6 @@ inline bool IsWorldMapProbeKey(uint64_t vs,uint64_t key,uint32_t modes,
     for(unsigned i=0;i<8;++i) if(in[i]!=ri[i] || out[i]!=ro[i]) return false;
     return true;
 }
-// Input is the already translated directional/fog shader. Preserve every
-// combiner, alpha, fog and the guest texture bindings in slots 0..2.
-// This shows raw map channels only, not normal mapping or specular lighting.
-
 // Both maps are sampled with the verified projected diffuse UV.
 // This is an initial compatibility BRDF, not a PC shader translation.
 inline std::string WorldMaterialPixelHlsl(std::string s,unsigned mode) {

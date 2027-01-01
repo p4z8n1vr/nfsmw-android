@@ -824,7 +824,7 @@ struct DrawTextures {
     float wide[4] = {};
     bool blur[4] = {};
     bool small = false;  // a stage reads a target smaller than the frame
-    // Diagnostic metadata only. Never consulted for texture selection.
+    // Guest identity and the effective replacement for material selection and tracing.
     bool material_trace=false;
     bool emissive_trace=false;
     bool car_map_trace=false;
@@ -3843,7 +3843,8 @@ VkImageView VulkanBackend::BindReplacement(int stage, const TextureDesc& d, uint
     Transition(t->img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     stages.fmt[stage] = t->fmt;
     stages.levels[stage] = t->levels;
-    if(stages.material_trace || stages.world_map_probe)stages.material_replacement[stage]=hash;
+    if(stages.material_trace || stages.world_map_probe || stages.car_normal_mode)
+        stages.material_replacement[stage]=hash;
     return t->img.view;
 }
 
@@ -4355,10 +4356,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         world_map_pair=sunset::FindWorldMapPair(stages.material_replacement[0]);
         if(world_map_pair){
             const auto& p=*world_map_pair;
-            // All three effective resources must belong to the same pack.
-            // Never use a companion from a pack overridden by another mod.
             const bool complete=texpacks::SamePack(p.diffuse,p.normal) &&
-                texpacks::SamePack(p.diffuse,p.specular);
+                (!p.specular || texpacks::SamePack(p.diffuse,p.specular));
             if(!complete){
                 static std::unordered_set<uint32_t> missing;
                 if(missing.insert(p.diffuse).second)
@@ -4366,11 +4365,11 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             } else {
                 world_map_hash=sunset::WorldMapProbeHash(p,stages.world_map_probe);
                 const bool shading=stages.world_map_probe>=5;
-                auto view=BindWorldMapProbe(world_map_hash);
+                auto view=world_map_hash?BindWorldMapProbe(world_map_hash):VK_NULL_HANDLE;
                 if(gpu_failed_)return;
-                auto spec=shading?BindWorldMapProbe(p.specular):VK_NULL_HANDLE;
+                auto spec=shading && p.specular?BindWorldMapProbe(p.specular):VK_NULL_HANDLE;
                 if(gpu_failed_)return;
-                if(view && (!shading || spec)){
+                if(view && (!shading || !p.specular || spec)){
                     DrawShaders probe=sh;
                     // Separate cache key for every diagnostic channel.
                     probe.pkey=Hash(&pk,sizeof(pk)) ^
@@ -4405,7 +4404,12 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             stages.material_h[0],stages.material_format[0]};
         const uint32_t normal=sunset::VerifiedCarNormal(sunset::SnapshotCarMapLookup(),id);
         VkImageView view=VK_NULL_HANDLE;
-        if(normal){
+        // ReTex supplies DAMAGE0_N for its own DAMAGE0. The private SunSet
+        // normal has the same hash but different pixels and resolution.
+        if(normal && stages.material_replacement[0] && texpacks::SamePack(stages.material_replacement[0],normal)){
+            view=BindWorldMapProbe(normal);
+            if(gpu_failed_)return;
+        } else if(normal){
             for(size_t n=0;n<sunset::kNormalResources.size();++n){
                 const auto& resource=sunset::kNormalResources[n];
                 if(resource.hash!=normal)continue;
@@ -4645,8 +4649,11 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             const float scale=float(draw_rt_->w)/size.w;
             d.directional[4]={float(s.viewport.x)*scale,float(s.viewport.y)*scale,
                               float(s.viewport.w)*scale,float(s.viewport.h)*scale};
-            if(world_specular_view){
-                const WorldMaterialDrawConstants material{d,s.sunset_world_specular};
+            if(world_map_view && stages.world_map_probe>=5){
+                WorldMaterialDrawConstants material{d,s.sunset_world_specular};
+                // Keep normal lighting on painted concrete. Binding 10 uses
+                // the dummy view and zero RGB removes any specular response.
+                if(!world_specular_view)material.specular={0.f,0.f,0.f,s.sunset_world_specular[3]};
                 if(wet_world){
                     const WetDrawConstants<WorldMaterialDrawConstants> w{material,s.sunset_wet_surface,s.sunset_water_specular};
                     dc=Constants(&w,sizeof(w));
@@ -4767,7 +4774,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         static std::unordered_set<uint64_t> announced;
         const uint64_t identity=(uint64_t(stages.world_map_probe)<<32)|world_map_pair->diffuse;
         const bool first=announced.insert(identity).second;
-        if(first && world_specular_view){
+        if(first && stages.world_map_probe>=5){
             const auto& e=s.sunset_world_specular;
             LOGR("sunset: world material shading draw recorded mode=%s diffuse=%08X normal=%08X specular=%08X fog=%d power=%.3f energy=%.3f/%.3f/%.3f",
                  sunset::WorldMapProbeName(stages.world_map_probe),world_map_pair->diffuse,
