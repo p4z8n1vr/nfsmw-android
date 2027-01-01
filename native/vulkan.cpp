@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -464,17 +465,16 @@ struct RepImage {
 std::unique_ptr<RepImage> ReadRepImage(const std::string& path, bool bc, uint32_t cap) {
     constexpr uint32_t kNoBcMax = 512;
     const uint32_t limit = bc ? cap : std::min(cap, kNoBcMax);
-    std::ifstream f(path, std::ios::binary);
-    std::vector<uint8_t> file((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    auto u32 = [&](size_t o) {
-        uint32_t v;
-        std::memcpy(&v, &file[o], 4);
-        return v;
-    };
-    if (file.size() < 128 || std::memcmp(file.data(), "DDS ", 4)) return nullptr;
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    const auto size = f.tellg();
+    sunset::DdsHeader header{};
+    if (size < 128 || !f.seekg(0).read(reinterpret_cast<char*>(header.data()), header.size())) return nullptr;
+    auto u32 = [&](size_t o) { return sunset::DdsWord(header, o); };
+    if (u32(0) != 0x20534444 || u32(4) != 124 || u32(76) != 32) return nullptr;
     uint32_t h = u32(12), w = u32(16), flags = u32(8), mips = (flags & 0x20000) ? std::max(1u, u32(28)) : 1;
     uint32_t pf_flags = u32(80), fourcc = u32(84), bits = u32(88), rmask = u32(92), amask = u32(104);
-    if (!w || !h || w > 16384 || h > 16384 || (u32(112) & 0x200)) return nullptr;  // no cube maps
+    if (!w || !h || w > 16384 || h > 16384 || (u32(112) & 0x200200) ||
+        mips > std::bit_width(std::max(w, h))) return nullptr;
     auto im = std::make_unique<RepImage>();
     bool compressed = pf_flags & 4;
     if (compressed) {
@@ -497,11 +497,17 @@ std::unique_ptr<RepImage> ReadRepImage(const std::string& path, bool bc, uint32_
     uint32_t lw = w, lh = h;
     for (uint32_t l = 0; l < mips; l++, lw = std::max(1u, lw / 2), lh = std::max(1u, lh / 2)) {
         size_t n = level_size(lw, lh);
-        if (at + n > file.size()) break;
+        if (at + n > size_t(size)) return nullptr;
         bool skip = std::max(lw, lh) > limit && l + 1 < mips;
         if (!skip) {
-            if (im->levels.empty()) im->w = lw, im->h = lh;
-            std::vector<uint8_t> px(file.begin() + long(at), file.begin() + long(at + n));
+            if (im->levels.empty()) {
+                // Seek over discarded high-resolution levels instead of copying the entire DDS.
+                if (!f.seekg(std::streamoff(at))) return nullptr;
+                im->w = lw;
+                im->h = lh;
+            }
+            std::vector<uint8_t> px(n);
+            if (!f.read(reinterpret_cast<char*>(px.data()), n)) return nullptr;
             if (decode) {
                 std::vector<uint8_t> out;
                 DecodeDxt(im->host, px, std::max(1u, (lw + 3) / 4) * block, lw, lh, 1, out);
@@ -523,7 +529,8 @@ std::unique_ptr<RepImage> ReadRepImage(const std::string& path, bool bc, uint32_
 }
 
 struct RepJob {
-    uint32_t hash;
+    uint64_t key;
+    std::string path;
     bool bc;       // the GPU has BC
     uint32_t cap;  // at most this many texels across
 };
@@ -532,29 +539,32 @@ struct RepLoader {
     std::mutex lock;
     std::condition_variable wake;
     std::deque<RepJob> queue;
-    std::unordered_set<uint32_t> asked, bad;
-    std::unordered_map<uint32_t, std::unique_ptr<RepImage>> ready;
-    std::unordered_map<uint32_t, uint32_t> ready_cap;  // the cap each ready image was made at
-    std::deque<uint32_t> ready_order;
+    std::unordered_set<uint64_t> asked, bad;
+    std::unordered_map<uint64_t, std::unique_ptr<RepImage>> ready;
+    std::unordered_map<uint64_t, uint32_t> ready_cap;  // the cap each ready image was made at
+    std::deque<uint64_t> ready_order;
     size_t ready_bytes = 0;
     bool started = false;
 
     // its image if it is ready, else asked for and null till it is; a file that will not read is not asked again. One
     // made at another cap (TEXTURE RESOLUTION changed while it was read) is made again
-    std::unique_ptr<RepImage> Take(uint32_t hash, bool bc, uint32_t cap) {
+    std::unique_ptr<RepImage> Take(uint32_t hash, bool bc, uint32_t cap,
+                                   const std::filesystem::path& original = {}) {
+        // A private SunSet image and an overlay may share a hash (DAMAGE0_N).
+        const uint64_t key = original.empty() ? hash : (1ull << 32) | hash;
         std::lock_guard<std::mutex> g(lock);
-        auto it = ready.find(hash);
+        auto it = ready.find(key);
         if (it != ready.end()) {
             std::unique_ptr<RepImage> im = std::move(it->second);
             ready.erase(it);
             ready_bytes -= im->bytes;
-            asked.erase(hash);
-            bool same = ready_cap[hash] == cap;
-            ready_cap.erase(hash);
+            asked.erase(key);
+            bool same = ready_cap[key] == cap;
+            ready_cap.erase(key);
             if (same) return im;
         }
-        if (bad.count(hash) || !asked.insert(hash).second) return nullptr;
-        queue.push_back({hash, bc, cap});
+        if (bad.count(key) || !asked.insert(key).second) return nullptr;
+        queue.push_back({key, original.string(), bc, cap});
         if (!started) {
             started = true;
             std::thread([this] { Run(); }).detach();
@@ -571,24 +581,24 @@ struct RepLoader {
             {
                 std::unique_lock<std::mutex> g(lock);
                 wake.wait(g, [&] { return !queue.empty(); });
-                job = queue.front();
+                job = std::move(queue.front());
                 queue.pop_front();
             }
-            std::string path = texpacks::PathOf(job.hash);
+            std::string path = job.path.empty() ? texpacks::PathOf(uint32_t(job.key)) : std::move(job.path);
             std::unique_ptr<RepImage> im = path.empty() ? nullptr : ReadRepImage(path, job.bc, job.cap);
             std::lock_guard<std::mutex> g(lock);
             if (!im) {
                 LOGW("texpacks: %s would not read", path.c_str());
-                bad.insert(job.hash);
-                asked.erase(job.hash);
+                bad.insert(job.key);
+                asked.erase(job.key);
                 continue;
             }
             ready_bytes += im->bytes;
-            ready[job.hash] = std::move(im);
-            ready_cap[job.hash] = job.cap;
-            ready_order.push_back(job.hash);
+            ready[job.key] = std::move(im);
+            ready_cap[job.key] = job.cap;
+            ready_order.push_back(job.key);
             while (ready_bytes > kReadyMax && !ready_order.empty()) {
-                uint32_t old = ready_order.front();
+                uint64_t old = ready_order.front();
                 ready_order.pop_front();
                 auto it = ready.find(old);
                 if (it == ready.end()) continue;
@@ -598,8 +608,8 @@ struct RepLoader {
                 asked.erase(old);
             }
             if (ready_order.size() > ready.size() * 2 + 64) {  // taken ones' leftovers
-                std::deque<uint32_t> kept;
-                for (uint32_t k : ready_order)
+                std::deque<uint64_t> kept;
+                for (uint64_t k : ready_order)
                     if (ready.count(k)) kept.push_back(k);
                 ready_order.swap(kept);
             }
@@ -3822,8 +3832,9 @@ VkImageView VulkanBackend::BindReplacement(int stage, const TextureDesc& d, uint
             const std::vector<uint8_t>& px = im->levels[l];
             Alloc a = Upload(px.size(), 16);
             if (!a.cpu) {
-                if (gpu_failed_) return VK_NULL_HANDLE;
-                continue;
+                Retire(tx.img);
+                textures_.erase(key);
+                return VK_NULL_HANDLE;
             }
             std::memcpy(a.cpu, px.data(), px.size());
             uint32_t mw = std::max(im->w >> l, 1u), mh = std::max(im->h >> l, 1u);
@@ -3865,9 +3876,8 @@ VkImageView VulkanBackend::BindWorldMapProbe(uint32_t hash, const std::filesyste
     }
     constexpr VkDeviceSize kFrameBudget=24ull<<20;
     if((!rep_cap_ && !color_lut) || rep_budget_>=kFrameBudget)return VK_NULL_HANDLE;
-    // SunSet tread resource is tiny (128x64 BC1); read directly from the
-    // validated private resource directory, never from an overriding pack.
-    auto im=original.empty()?Reps().Take(hash,bc_,rep_cap_):ReadRepImage(original.string(),bc_,color_lut?1024u:rep_cap_);
+    // Keep the fixed-size color cube independent of the material resolution.
+    auto im=Reps().Take(hash,bc_,color_lut?1024u:rep_cap_,original);
     if(!im || (color_lut && (im->w!=32 || im->h!=1024 || im->levels.size()!=1)))return VK_NULL_HANDLE;
     Tex tx{};
     tx.replaced=hash;
