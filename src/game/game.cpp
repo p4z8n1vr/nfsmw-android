@@ -108,9 +108,7 @@ constexpr uint32_t kEnvMapFace0Target = 0x48B4C0;  // view 0x12's [view + 0x60],
 constexpr uint32_t kSkyMidday = 0x42FDA0, kSkySunset = 0x42FDB0;
 constexpr uint32_t kHorizonHaze = 0x4279D7;
 constexpr uint32_t kHeadlightBeamColor = 0x469B0C;
-inline int g_headlights_clear_frames = 0;
-inline bool g_prev_night_mode = false;
-inline bool g_sunset_headlights_valid=false, g_sunset_headlights=false;
+inline bool g_vehicle_night = false;
 
 // the colour data of a view's target, [target + 8]'s, as a texture's address reads
 uint32_t TargetData(uint32_t target) {
@@ -121,18 +119,16 @@ uint32_t TargetData(uint32_t target) {
 void ApplyGraphicsSwitches() {
     sunset::WeatherState weather;
     const auto* cfg=sunset::Get();
-    // Match the atmosphere scope, including its frozen state behind the
-    // pause menu. Pausing at night must not start the headlight clear timer.
+    // Match the atmosphere scope, including its frozen state behind the pause menu.
     const bool dynamic=cfg && cfg->dynamic_lights && Opt().texture_packs &&
         !Opt().night_mode && Racing() && sunset::ReadWeather(weather);
     const auto lighting=dynamic?sunset::LocalLightParams(weather):sunset::WeatherVector{};
-    g_sunset_headlights_valid=dynamic && lighting[3]==1.f;
-    g_sunset_headlights=g_sunset_headlights_valid && weather.world_lights;
-    const bool vehicle_night=g_sunset_headlights_valid?g_sunset_headlights:Opt().night_mode;
-    const bool night_shadows_off=g_sunset_headlights_valid && g_sunset_headlights && cfg->disable_night_shadows;
+    const bool sunset_lights = dynamic && lighting[3] == 1.f;
+    g_vehicle_night = sunset_lights ? weather.world_lights : Opt().night_mode;
+    const bool night_shadows_off = sunset_lights && g_vehicle_night && cfg->disable_night_shadows;
     static int last_light=-1,last_shadow=-1;
-    if(g_sunset_headlights_valid && (last_light!=int(vehicle_night)||last_shadow!=int(night_shadows_off))){
-        last_light=int(vehicle_night);last_shadow=int(night_shadows_off);
+    if(sunset_lights && (last_light!=int(g_vehicle_night)||last_shadow!=int(night_shadows_off))){
+        last_light=int(g_vehicle_night);last_shadow=int(night_shadows_off);
         LOGR("sunset: vehicle lights state=%d night_shadows_disabled=%d car_power=%.3f",
              last_light,last_shadow,double(lighting[2]));
     }
@@ -165,8 +161,8 @@ void ApplyGraphicsSwitches() {
     std::memcpy(kernel::HostPtr(kSkyMidday), midday, sizeof(kSkyNight));
     std::memcpy(kernel::HostPtr(kSkySunset), sunset, sizeof(kSkyNight));
     kernel::G<uint8_t>(kHorizonHaze) = Opt().night_mode ? 0 : 1;
-    kernel::W32(kHeadlightBeamColor, vehicle_night?
-        (g_sunset_headlights_valid?sunset::HeadlightBeamColor(cfg->headlights,lighting[2]):0x48FFF4D8u):
+    kernel::W32(kHeadlightBeamColor, g_vehicle_night?
+        (sunset_lights?sunset::HeadlightBeamColor(cfg->headlights,lighting[2]):0x48FFF4D8u):
         0x80ccccccu);
 
     // Car headlight beam quad geometry tuning:
@@ -174,7 +170,7 @@ void ApplyGraphicsSwitches() {
     // In night mode, use a realistic 12m cone (10m center, 6m length, 5.2m wide ahead, 2.4m at bumper) that hugs road contours.
     static const float kBeamDay[5] = {13.0f, 10.0f, 4.9f, 10.0f, 4.9f};
     static const float kBeamNight[5] = {10.0f, 6.0f, 5.2f, 6.0f, 2.4f};
-    const float* beam = vehicle_night ? kBeamNight : kBeamDay;
+    const float* beam = g_vehicle_night ? kBeamNight : kBeamDay;
     kernel::G<float>(0x469ACC) = beam[0];
     kernel::G<float>(0x469AE4) = beam[1];
     kernel::G<float>(0x469AE8) = beam[1];
@@ -184,11 +180,6 @@ void ApplyGraphicsSwitches() {
     kernel::G<float>(0x469AF8) = beam[3];
     kernel::G<float>(0x469AFC) = beam[4];
     kernel::G<float>(0x469B00) = beam[4];
-
-    bool night = vehicle_night;
-    if (!night && g_prev_night_mode) g_headlights_clear_frames = 120;
-    g_prev_night_mode = night;
-    if (g_headlights_clear_frames > 0) --g_headlights_clear_frames;
 }
 
 // Cheats:
@@ -630,30 +621,23 @@ X86_FUNC(sub_00257E70) {
     __imp__sub_00257E70(ctx,base);
 }
 
-// Vehicle headlights and flares (0x24AB90): PVehicle::mGlareState (at [esp + 4]) bits | 7
-// turns on front headlights, flares and illuminated light textures on all vehicles
-X86_EXTERN_FUNC(__imp__sub_0024AB90);
-X86_FUNC(sub_0024AB90) {
-    uint32_t ptr = kernel::R32(ctx.esp + 4);
-    if (ptr && mem::IsCommitted(ptr)) {
-        if (game::g_sunset_headlights_valid?game::g_sunset_headlights:game::Opt().night_mode) {
-            kernel::W32(ptr, kernel::R32(ptr) | 7);
-        } else if (game::g_headlights_clear_frames > 0) {
-            kernel::W32(ptr, kernel::R32(ptr) & ~7u);
-        }
-    }
-    __imp__sub_0024AB90(ctx, base);
-}
-
-// Only the current vehicle pose (call at 0x24D020) gets the night beam.
-// The NOS trail calls the same renderer at 0x24D20A with arg 5 cleared
-// for each interpolated pose. Forcing it there stacks 3 x 8 extra road quads.
+// Arg 4 bit 0 lights the two headlamp markers (0x24ADDC). Forcing arg 5
+// to draw the beam also mirrors every flare, including the brakes (0x24B437).
+// Keep the original pass and exclude the NOS trail and police-only draws.
 X86_EXTERN_FUNC(__imp__sub_0024ABE0);
 X86_FUNC(sub_0024ABE0) {
-    constexpr uint32_t kVehiclePoseReturn = 0x24D025;
-    if (kernel::R32(ctx.esp) == kVehiclePoseReturn &&
-        (game::g_sunset_headlights_valid ? game::g_sunset_headlights : game::Opt().night_mode)) {
-        kernel::W32(ctx.esp + 20, 1);
+    constexpr uint32_t kVehiclePoseReturn = 0x24D025, kDrawBeam = 0x243690;
+    constexpr uint32_t kFrontLamps = 0x03;
+    if (game::g_vehicle_night && kernel::R32(ctx.esp) == kVehiclePoseReturn &&
+        !kernel::R32(ctx.esp + 24)) {
+        kernel::W32(ctx.esp + 16, kernel::R32(ctx.esp + 16) | 1u);
+        // The reflection pass already draws the quad. For the normal pass
+        // use the full pose from 0x24CFB4 and leave space for both matrices.
+        const bool reflection = kernel::R32(ctx.esp + 20) != 0;
+        const uint32_t disabled = kernel::R32(ctx.ecx + 0x1634);
+        const uint32_t next = kernel::R32(0x4808C8), end = kernel::R32(0x4808CC);
+        if (!reflection && (disabled & kFrontLamps) != kFrontLamps && next && uint64_t(next) + 2 * 64 < end)
+            kernel::CallGuest(ctx, kDrawBeam, {kernel::R32(ctx.esp + 4), kernel::R32(ctx.esp + 12), 0});
     }
     __imp__sub_0024ABE0(ctx, base);
 }
