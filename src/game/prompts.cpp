@@ -68,16 +68,25 @@ int LanguageIndex() {
     return index;
 }
 
-// each text copied into guest memory once
-uint32_t GuestText(const char* text) {
+// A screen may still hold the previous text after the player changes
+// the marker limit. Keep a separate copy for each count.
+uint32_t GuestText(const char* text, uint32_t extra_markers = 0) {
     static std::mutex lock;
-    static std::unordered_map<const char*, uint32_t> copies;
+    static std::unordered_map<const char*, uint32_t> copies[kMaxExtraMarkers + 1];
     std::lock_guard guard(lock);
-    uint32_t& va = copies[text];
+    uint32_t& va = copies[extra_markers][text];
     if (!va) {
         size_t n = std::strlen(text) + 1;
         va = mem::AllocSystem(uint32_t(n));
-        if (va) std::memcpy(kernel::HostPtr(va), text, n);
+        if (va) {
+            auto* copy = reinterpret_cast<char*>(kernel::HostPtr(va));
+            std::memcpy(copy, text, n);
+            // The tutorial and both messages use a single digit in both languages.
+            if (extra_markers) {
+                if (char* count = std::strstr(copy, " 2 "))
+                    count[1] = char('0' + kBaseMarkerPicks + extra_markers);
+            }
+        }
     }
     return va;
 }
@@ -116,12 +125,19 @@ X86_FUNC(sub_00124B50) {
         break;
     }
     if (!text && game::LanguageIndex() == game::kIndonesianIndex) text = game::Indonesian(hash);
+    uint32_t extra = 0;
+    if (hash == 0xDB54BA02 || hash == 0x640E0750 || hash == 0x966D0818)
+        extra = std::min(game::Opt().cheat_extra_markers, game::kMaxExtraMarkers);
     if (text) {
-        if (uint32_t va = game::GuestText(text)) {
+        if (uint32_t va = game::GuestText(text, extra)) {
             ctx.eax = va;
             ctx.esp += 4;
             return;
         }
     }
     __imp__sub_00124B50(ctx, base);
+    if (extra && ctx.eax) {
+        const char* original = reinterpret_cast<const char*>(kernel::HostPtr(ctx.eax));
+        if (uint32_t va = game::GuestText(original, extra)) ctx.eax = va;
+    }
 }
