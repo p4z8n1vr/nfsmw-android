@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 #include "common/mouse_keyboard.h"
@@ -13,8 +14,12 @@ std::string PadBinding(size_t action);     // the bound input's name, empty for 
 // Secondary slots use action + PadActions count. The new slot takes ownership of the input.
 bool PadBind(size_t action, const std::string& source);  // empty goes back to the mapping
 void ResetPadBindings();
-// Engage reserves the first player's D-pad Up for the HUD's entry prompt.
-enum class PadMode { Menu, Driving, Engage };
+// First player's available HUD shortcuts, in the low four bits of Pad::buttons.
+struct PadMode {
+    static constexpr uint8_t kEngage = 1, kRaceSheet = 2, kWorldMap = 4, kSms = 8;
+    bool menu = true;
+    uint8_t hud_dpad = 0;
+};
 void SetPadMode(PadMode mode);
 void LoadPadBindings();      // after the settings load
 std::string PressedPadInput();  // an input of any controller pressed now, empty for none

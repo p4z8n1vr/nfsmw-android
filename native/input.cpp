@@ -37,7 +37,8 @@ SDL_Gamepad* g_pads[4] = {};
 // ---- the bindings: an action of the Xbox pad, what presses it. Codes as the keyboard's (native/touch.cpp): 0-7
 // analog A B X Y black white LT RT, 8-15 the buttons bits, 16-19 the left stick up down left right, 20-23 the right's
 constexpr int kFirstBit = 8;
-constexpr int kDpadUp = kFirstBit;
+constexpr int kDpadUp = kFirstBit, kDpadDown = 9, kDpadLeft = 10, kDpadRight = 11;
+constexpr bool IsDpad(int code) { return code >= kDpadUp && code <= kDpadRight; }
 constexpr int kFirstStick = 16;
 // what each code is on a controller as SDL maps it; L1 / R1 the game's LT / RT, L2 / R2 its White / Black
 constexpr const char* kCodeNames[] = {
@@ -58,9 +59,9 @@ constexpr PadTarget kPadActions[] = {
     {{"trigger_left", "LEFT TRIGGER", "L1"}, 6},
     {{"trigger_right", "RIGHT TRIGGER", "R1"}, 7},
     {{"dpad_up", "DPAD UP", "DPAD UP"}, kDpadUp},
-    {{"dpad_down", "DPAD DOWN", "DPAD DOWN"}, 9},
-    {{"dpad_left", "DPAD LEFT", "DPAD LEFT"}, 10},
-    {{"dpad_right", "DPAD RIGHT", "DPAD RIGHT"}, 11},
+    {{"dpad_down", "DPAD DOWN", "DPAD DOWN"}, kDpadDown},
+    {{"dpad_left", "DPAD LEFT", "DPAD LEFT"}, kDpadLeft},
+    {{"dpad_right", "DPAD RIGHT", "DPAD RIGHT"}, kDpadRight},
     {{"start", "START", "START"}, 12},
     {{"back", "BACK", "SELECT"}, 13},
     {{"thumb_left", "LEFT THUMB", "L3"}, 14},
@@ -92,7 +93,7 @@ std::string BindingKey(size_t slot) {
 }
 std::mutex g_pad_bind_lock;
 PadBinds g_pad_binds;
-std::atomic<PadMode> g_pad_mode{PadMode::Menu};
+std::atomic<PadMode> g_pad_mode{PadMode{}};
 
 struct HatDir {
     int bit;
@@ -165,9 +166,9 @@ int OutputCode(const SDL_GamepadBinding& b, const Source& s) {
             case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return 6;
             case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return 7;
             case SDL_GAMEPAD_BUTTON_DPAD_UP: return kDpadUp;
-            case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return 9;
-            case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return 10;
-            case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return 11;
+            case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return kDpadDown;
+            case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return kDpadLeft;
+            case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return kDpadRight;
             case SDL_GAMEPAD_BUTTON_START: return 12;
             case SDL_GAMEPAD_BUTTON_BACK: return 13;
             case SDL_GAMEPAD_BUTTON_LEFT_STICK: return 14;
@@ -446,7 +447,7 @@ float StickSide(const Pad& p, int code) {
 
 // Called with a per-poll copy of the bindings while g_lock is held.
 void ApplyBinds(SDL_Gamepad* pad, Pad& p,
-                PadBinds& binds, bool loose, bool engage) {
+                PadBinds& binds, bool loose, uint8_t hud_dpad) {
     int count = 0;
     SDL_GamepadBinding** list =
         pad ? SDL_GetGamepadBindings(pad, &count) : nullptr;
@@ -456,13 +457,13 @@ void ApplyBinds(SDL_Gamepad* pad, Pad& p,
     for (size_t a = 0; a < kPadCount; ++a)
         if (binds[a].kind) Clear(p, kPadActions[a].code);
 
-    // A claimed physical input stops pressing its original action. At an entry
-    // prompt, consume only the sources for Up, leaving other bindings intact.
+    // A HUD shortcut keeps its original bit and consumes just that physical
+    // source, so a secondary binding for the driving action still works.
     for (Source& source : binds) {
         if (!source.kind || source.kind == 'u') continue;
         bool consumed = false;
         auto claim = [&](int code) {
-            if (engage && code == kDpadUp) consumed = true;
+            if (IsDpad(code) && (hud_dpad & (1u << (code - kFirstBit)))) consumed = true;
             else Clear(p, code);
         };
         if (source.kind == 't' || source.kind == 's') {
@@ -567,22 +568,25 @@ void OnPadEvent(const SDL_Event& e) {
 Pad Poll(int port) {
     Pad p;
     const PadMode mode = g_pad_mode.load(std::memory_order_relaxed);
-    const bool menu = mode == PadMode::Menu;
-    PadBinds binds = menu ? PadBinds{} : PadBindsNow();
+    PadBinds binds = mode.menu ? PadBinds{} : PadBindsNow();
     {
         std::lock_guard lock(g_lock);
         SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr;
         if (pad) Read(pad, p);
-        // Keep the action chosen on press until release, even if the car
-        // enters or leaves a marker while Up is held.
-        static bool up_held = false, engage = false;
+        // Decide separately on each press. A held direction keeps its action
+        // across HUD changes, even when another direction is pressed.
+        static uint8_t held = 0, shortcuts = 0;
         if (port == 0) {
             MergeLoose(p);
-            const bool up = (p.buttons & 1) != 0;
-            if (up != up_held) engage = up && mode == PadMode::Engage && !binds[kDpadUp].kind;
-            up_held = up;
+            const uint8_t down = p.buttons & 0xF;
+            uint8_t pressed = down & ~held & mode.hud_dpad;
+            // A custom Xbox D-pad destination already has its own input.
+            for (int code = kDpadUp; code <= kDpadRight; ++code)
+                if (binds[code].kind) pressed &= ~(1u << (code - kFirstBit));
+            shortcuts = (shortcuts & down) | pressed;
+            held = down;
         }
-        if (!menu) ApplyBinds(pad, p, binds, port == 0, port == 0 && engage);
+        if (!mode.menu) ApplyBinds(pad, p, binds, port == 0, port == 0 ? shortcuts : 0);
     }
     // a controller pushed past a rest, not just plugged in
     constexpr int16_t kStickPushed = 16000;
@@ -733,9 +737,9 @@ bool PadBind(size_t action, const std::string& source) {
             const bool raw = wanted.kind && wanted.kind == old.kind &&
                              wanted.index == old.index && wanted.dir == old.dir;
             if (!raw && (requested & occupied).none()) continue;
-            // Cleared driving primaries suppress their defaults. The HUD's Up
-            // can fall back to its physical button when a binding moves away.
-            next[i] = i < kPadCount && i != kDpadUp ? Source{'u'} : Source{};
+            // HUD directions fall back to their physical buttons when a
+            // binding moves away. Cleared driving primaries stay disabled.
+            next[i] = i < kPadCount && !IsDpad(kPadActions[i].code) ? Source{'u'} : Source{};
         }
         next[action] = wanted;
         g_pad_binds = next;
@@ -759,10 +763,13 @@ void ResetPadBindings() {
 void LoadPadBindings() {
     std::lock_guard lock(g_pad_bind_lock);
     auto& saved = game::Opt().pad;
-    // Older builds persisted this when Up was borrowed by a driving action.
-    if (auto it = saved.find("dpad_up"); it != saved.end() && it->second == "unbound") saved.erase(it);
     for (size_t i = 0; i < g_pad_binds.size(); i++) {
         auto it = saved.find(BindingKey(i));
+        // Older builds marked a borrowed D-pad direction unbound permanently.
+        if (i < kPadCount && IsDpad(kPadActions[i].code) && it != saved.end() && it->second == "unbound") {
+            saved.erase(it);
+            it = saved.end();
+        }
         g_pad_binds[i] = it != saved.end() ? ParseSource(it->second) : Source{};
     }
 }

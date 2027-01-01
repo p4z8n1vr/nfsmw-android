@@ -231,6 +231,26 @@ bool CanEngageEvent() {
     return script && Peek(script + kScriptHash) == kEngageReady;
 }
 
+// HUDACTION_PAD_LEFT / DOWN / RIGHT (0x12FDFE, 0x12FE33, 0x12FE77)
+// open the world map, race sheet and SMS in free roam. The race sheet
+// also requires a Blacklist rank of 15 or better.
+uint8_t HudDpad() {
+    constexpr uint32_t kRaceStatus = 0x48FC50, kRaceMode = 0x1A28;
+    constexpr uint32_t kFeDatabase = 0x48EDD4, kProfile = 0x10, kBlacklistRank = 0xB0;
+    uint8_t buttons = CanEngageEvent() ? input::PadMode::kEngage : 0;
+    uint32_t status = Peek(kRaceStatus);
+    if (!status || !mem::IsCommitted(status + kRaceMode) || !mem::IsCommitted(status + kRaceMode + 3) ||
+        kernel::R32(status + kRaceMode) != 0)
+        return buttons;
+
+    buttons |= input::PadMode::kWorldMap | input::PadMode::kSms;
+    uint32_t db = Peek(kFeDatabase);
+    uint32_t profile = db ? Peek(db + kProfile) : 0;
+    if (profile && mem::IsCommitted(profile + kBlacklistRank) && kernel::G<uint8_t>(profile + kBlacklistRank) <= 15)
+        buttons |= input::PadMode::kRaceSheet;
+    return buttons;
+}
+
 // FEng's text, 16 bit characters, in capitals
 std::string Label(uint32_t text) {
     std::string out;
@@ -281,7 +301,7 @@ void FeFrame() {
     uint32_t fe = FEngine();
     if (!fe) {
         g_menu = false;
-        input::SetPadMode(input::PadMode::Menu);
+        input::SetPadMode({});
         return;
     }
     static const uint32_t thunk = dispatch::HostThunk(GetMouseInfo);
@@ -338,9 +358,8 @@ void FeFrame() {
     }
     g_package = menu;
     g_menu = menu != 0;
-    auto mode = input::PadMode::Driving;
-    if (menu || !racing || app::MenuOpen()) mode = input::PadMode::Menu;
-    else if (!camera && CanEngageEvent()) mode = input::PadMode::Engage;
+    input::PadMode mode{.menu = menu != 0 || !racing || app::MenuOpen()};
+    if (!mode.menu && !camera) mode.hud_dpad = HudDpad();
     input::SetPadMode(mode);
     g_tap_anywhere = menu && menu == prompted && prompts.shown[0];
     std::lock_guard lock(g_prompts_lock);
