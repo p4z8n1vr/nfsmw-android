@@ -16,6 +16,7 @@ struct Atmosphere {
     CarLightSample car_energy{};
     WorldLightTint car_light{1.f,1.f,1.f,0.f};
     WeatherVector car_specular_scale{1.f,1.f,1.f,0.f};
+    float night_blend = 0.f;
     bool sun_visible = false, suppress_glare = false;
 };
 // Compatibility mapping for the Xbox sky textures, not the original PC atmospheric shader.

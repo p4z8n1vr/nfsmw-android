@@ -7,6 +7,10 @@ namespace sunset {
 // Most Wanted world final combiner may use this compatibility mapping.
 using FogParams = std::array<float,4>; // start, end, power, exponent
 using WorldLightTint = std::array<float,4>;
+// Fade to Android Night Mode as the sun reaches the horizon. Keep a
+// contribution from SunSet weather on already shaded world and car RGB.
+float NightModeBlend(double time) noexcept;
+inline constexpr float kNightBaseLight = .85f;
 WorldLightTint BuildWorldLightTint(const WeatherState& weather) noexcept;
 // Already-shaded RGB compatibility only. Do not fold specular into this tint.
 WorldLightTint BuildCarLightTint(const CarLightSample& now,const CarLightSample& noon) noexcept;
@@ -30,7 +34,7 @@ float RemapFogAmount(float amount, const FogUniform& fog) noexcept;
 std::string FogPixelHlsl(std::string source, bool no_fog = false);
 
 // Current ambient/diffuse and reference ambient/diffuse, respectively.
-// Only the diffuse part of the clear-noon reference fades at night.
+// Night Mode fades reference sunlight and restores the base ambient lighting.
 // [0].w marks valid energy; all other w lanes are reserved.
 using DirectionalEnergy = std::array<WeatherVector,4>;
 // sun, camera right/down/forward, pixel viewport, then four energy vectors.

@@ -21,6 +21,11 @@ Atmosphere BuildAtmosphere(const WeatherState& state, bool disable_vanilla_glare
     a.local_lights=LocalLightParams(state);
     a.car_energy=CarLightEnergy(state);
     a.car_light=BuildCarLightTint(a.car_energy,state.clear_noon_car);
+    a.night_blend=NightModeBlend(state.time);
+    if (a.car_light[3] == 1.f) {
+        for (size_t i=0; i<3; ++i)
+            a.car_light[i]=std::lerp(a.car_light[i], 1.f, kNightBaseLight * a.night_blend);
+    }
     a.car_specular_scale=BuildCarSpecularScale(a.car_energy,state.clear_noon_car);
     // Neutral multipliers at the stock 1.15.2 clear noon keyframe. FogColor is a proxy for
     // the horizon hue, not an analytic scattering coefficient. Keep the original dome mesh,

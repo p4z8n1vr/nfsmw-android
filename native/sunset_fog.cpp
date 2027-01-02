@@ -9,19 +9,18 @@ bool Range(float start,float end) noexcept {
     return std::isfinite(start)&&std::isfinite(end)&&start>=0&&end>start+1.f&&end<=100000.f;
 }
 float Sat(float x) noexcept { return std::clamp(x,0.f,1.f); }
-// Comparing moonlit asphalt to the full overhead sun makes upward-facing
-// surfaces much darker than walls. Fade out most of that reference sunlight
-// between the horizon and SunSet's night keyframes at 0.20 and 0.80.
-float NightDiffuseReduction(double time) noexcept {
-    if (!std::isfinite(time)) return 0.f;
-    const float t = Sat(float((std::abs(time - .5) - .25) / .05));
-    return .8f * t * t * (3.f - 2.f * t);
-}
 bool ReplaceOne(std::string& s,const std::string& from,const std::string& to) {
     auto p=s.find(from);
     if(p==std::string::npos||s.find(from,p+from.size())!=std::string::npos)return false;
     s.replace(p,from.size(),to);return true;
 }
+}
+float NightModeBlend(double time) noexcept {
+    // Start before sunset so the road stays visible as direct sun vanishes.
+    // Fully active by 0.76, fading back to daylight from 0.24 to 0.29.
+    if (!std::isfinite(time) || time < 0 || time > 1) return 0.f;
+    const float t = Sat(float((std::abs(time - .5) - .21) / .05));
+    return t * t * (3.f - 2.f * t);
 }
 bool ValidFog(const FogParams& p) noexcept {
     return Range(p[0],p[1])&&std::isfinite(p[2])&&p[2]>=0&&p[2]<=8&&
@@ -35,15 +34,15 @@ FogParams BuildFog(const WeatherState& w) noexcept {
 WorldLightTint BuildWorldLightTint(const WeatherState& w) noexcept {
     constexpr WorldLightTint neutral{1.f,1.f,1.f,0.f};
     const auto energy = WorldLightEnergy(w);
-    const float reduction = NightDiffuseReduction(w.time);
+    const float night = NightModeBlend(w.time);
     WorldLightTint result=neutral;
     for (size_t i=0; i<3; ++i) {
         // Match the diffuse weight in WorldLightEnergy on non-directional draws.
-        const float reference = w.clear_noon_light[i] - .35f * reduction * w.clear_noon_diffuse[i];
+        const float reference = w.clear_noon_light[i] - .35f * night * w.clear_noon_diffuse[i];
         if (!std::isfinite(reference) || reference<=.0001f ||
             !std::isfinite(energy[i]) || energy[i]<0.f)
             return neutral;
-        result[i]=std::clamp(energy[i]/reference,.08f,1.6f);
+        result[i]=std::lerp(std::clamp(energy[i]/reference,.08f,1.6f), 1.f, kNightBaseLight * night);
     }
     return result;
 }
@@ -91,7 +90,8 @@ DirectionalEnergy BuildDirectionalEnergy(const WeatherState& w) noexcept {
     DirectionalEnergy e{};
     const auto total=WorldLightEnergy(w);
     const auto diffuse=WorldDiffuseEnergy(w);
-    const float reference_scale = 1.f - NightDiffuseReduction(w.time);
+    const float night = NightModeBlend(w.time);
+    const float base = kNightBaseLight * night;
     for(size_t i=0;i<3;++i){
         const float ambient=total[i]-.35f*diffuse[i];
         const float ref=w.clear_noon_light[i]-.35f*w.clear_noon_diffuse[i];
@@ -99,10 +99,12 @@ DirectionalEnergy BuildDirectionalEnergy(const WeatherState& w) noexcept {
            !std::isfinite(diffuse[i])||!std::isfinite(w.clear_noon_diffuse[i])||
            diffuse[i]<0.f||w.clear_noon_diffuse[i]<0.f||
            ambient<-.0001f||ref<=.0001f)return {};
-        e[0][i]=std::max(ambient,0.f);
-        e[1][i]=diffuse[i];
+        // Asphalt already contains the game's baked shading. Bring ambient
+        // back towards a 1:1 multiplier before the cool Visual Look pass.
+        e[0][i]=std::lerp(std::max(ambient,0.f), ref, base);
+        e[1][i]=diffuse[i]*(1.f-base);
         e[2][i]=ref;
-        e[3][i]=w.clear_noon_diffuse[i]*reference_scale;
+        e[3][i]=w.clear_noon_diffuse[i]*(1.f-night);
     }
     e[0][3]=1.f;
     return e;

@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <strings.h>
@@ -525,21 +526,21 @@ X86_FUNC(sub_002527A0) {
 // the ramp grey of the colour's luma while it is built. NIGHT MODE tints it with cool moonlight blue
 X86_EXTERN_FUNC(__imp__sub_000C1BD0);
 X86_FUNC(sub_000C1BD0) {
-    if (game::Opt().yellow_tint && !game::Opt().night_mode) return __imp__sub_000C1BD0(ctx, base);
+    // The SunSet scope covers the Visual Look pass at 0xD22C1.
+    // Use the same ramp as manual Night Mode, including during a paused race.
+    const auto* atmosphere = sunset::CurrentAtmosphere();
+    const float night = game::Opt().night_mode ? 1.f : (atmosphere ? atmosphere->night_blend : 0.f);
+    const bool yellow = game::Opt().yellow_tint;
+    if (yellow && night == 0.f) return __imp__sub_000C1BD0(ctx, base);
     uint32_t tint = ctx.ecx + 0xA0;
     float& r = kernel::G<float>(tint);
     float& g = kernel::G<float>(tint + 4);
     float& b = kernel::G<float>(tint + 8);
     float saved[] = {r, g, b};
     float luma = 0.299f * saved[0] + 0.587f * saved[1] + 0.114f * saved[2];
-    if (game::Opt().night_mode) {
-        // Keep a cool tint with enough midtone contrast to see unlit asphalt.
-        r = 0.34f * luma;
-        g = 0.50f * luma;
-        b = 0.80f * luma;
-    } else {
-        r = g = b = luma;
-    }
+    r = std::lerp(yellow ? saved[0] : luma, 0.34f * luma, night);
+    g = std::lerp(yellow ? saved[1] : luma, 0.50f * luma, night);
+    b = std::lerp(yellow ? saved[2] : luma, 0.80f * luma, night);
     __imp__sub_000C1BD0(ctx, base);
     r = saved[0], g = saved[1], b = saved[2];
 }
