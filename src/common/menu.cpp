@@ -27,6 +27,7 @@
 #include "common/pad_binds.h"
 #include "common/texture_packs.h"
 #include "common/translations.h"
+#include "sunset_config.h"
 
 // native/gyro.cpp: steering by tilting the phone
 namespace gyro {
@@ -981,10 +982,21 @@ const rows::Row* rows::Page(int page, size_t* count) {
         *count = std::size(kCheatRows);
         return kCheatRows;
     }
-    // TEXTURE PACKS and TEXTURE RESOLUTION, the last two, only with a pack installed (read at boot, as the packs are)
+    // SunSet is validated at boot. Switching Texture Packs changes which
+    // immutable list is shown, even while the graphics page is open.
+    if (game::Opt().SunSetActive()) {
+        static const auto sunSetRows = [] {
+            std::vector<Row> rows(std::begin(kGraphicsRows), std::end(kGraphicsRows));
+            std::erase_if(rows, [](const Row& row) { return row.id == kNightMode; });
+            return rows;
+        }();
+        *count = sunSetRows.size();
+        return sunSetRows.data();
+    }
+    // A SunSet installation can provide weather without replacement DDS files.
     static_assert(kGraphicsRows[std::size(kGraphicsRows) - 2].id == kTexturePacks &&
                   kGraphicsRows[std::size(kGraphicsRows) - 1].id == kTextureResolution);
-    *count = std::size(kGraphicsRows) - (texpacks::Hashes().empty() ? 2 : 0);
+    *count = std::size(kGraphicsRows) - (texpacks::Hashes().empty() && !sunset::Get() ? 2 : 0);
     return kGraphicsRows;
 }
 

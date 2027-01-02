@@ -27,6 +27,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -217,11 +218,16 @@ const std::vector<Row>& GameplayRows() {
 
 // a section's rows, its pages' one after the other; a page after the first opens with its name when it has no
 // heading of its own
-const std::vector<Row>& SectionRows(int section) {
+std::span<const Row> SectionRows(int section) {
+    // Graphics is a single page whose rows can change with Texture Packs.
+    if (section == 0) {
+        size_t count = 0;
+        const Row* page = app::rows::Page(0, &count);
+        return {page, count};
+    }
     if (section == kGameplaySection) return GameplayRows();
     static std::vector<Row> rows[kSectionCount];
-    static const std::vector<Row> none;
-    if (section < 0 || section >= kSectionCount) return none;
+    if (section < 0 || section >= kSectionCount) return {};
     if (rows[section].empty())
         for (int page : kSections[section].pages) {
             size_t count = 0;
@@ -468,6 +474,26 @@ struct Window {
     int section = -1;
     std::vector<uint32_t> widgets;
     size_t top = 0;
+    std::span<const Row> displayed{};
+
+    // Keep the same setting under the cursor if a row above it appears
+    // or disappears on a toggle, Defaults or Ignore.
+    void Reflow(std::span<const Row> rows, uint32_t current) {
+        const auto it = std::find(widgets.begin(), widgets.end(), current);
+        const size_t slot = it - widgets.begin();
+        if (it != widgets.end() && top + slot < displayed.size()) {
+            const auto& selected = displayed[top + slot];
+            const auto match = std::find_if(rows.begin(), rows.end(), [&](const Row& row) {
+                return row.kind == selected.kind && row.id == selected.id;
+            });
+            if (match != rows.end()) {
+                const size_t index = match - rows.begin();
+                top = index > slot ? index - slot : 0;
+            }
+        }
+        top = std::min(top, rows.size() > widgets.size() ? rows.size() - widgets.size() : 0);
+        displayed = rows;
+    }
 };
 Window g_window;
 
@@ -512,11 +538,11 @@ int HitCell(float x, float y, size_t n) {
     return row * 3 + (x < kFirstCell ? 0 : x < kSecondCell ? 1 : 2);
 }
 
-const std::vector<Row>& Rows() { return SectionRows(g_window.section); }
+std::span<const Row> Rows() { return SectionRows(g_window.section); }
 
 // the row a widget of ours shows, nullptr for another
 const Row* RowOf(uint32_t widget) {
-    const std::vector<Row>& rows = Rows();
+    const auto rows = Rows();
     for (size_t i = 0; i < g_window.widgets.size(); i++)
         if (g_window.widgets[i] == widget && g_window.top + i < rows.size()) return &rows[g_window.top + i];
     return nullptr;
@@ -611,7 +637,9 @@ void SetCursorState(X86Context& ctx, uint32_t widget) {
 
 // every widget's row again: its colours (the vtable's NORMAL or GREY) and text
 void RedrawAll(X86Context& ctx) {
-    const std::vector<Row>& rows = Rows();
+    const auto rows = Rows();
+    if (g_window.screen && g_window.displayed.data() != rows.data())
+        g_window.Reflow(rows, R32(g_window.screen + kScreenCurrent));
     for (size_t i = 0; i < g_window.widgets.size() && g_window.top + i < rows.size(); i++) {
         uint32_t widget = g_window.widgets[i];
         bool enabled = Selectable(rows[g_window.top + i]);
@@ -958,7 +986,7 @@ void HideControlsGrid() {
 }
 
 void PublishControlsGrid(const Row* selected) {
-    const auto& rows = Rows();
+    const auto rows = Rows();
     const bool refresh = g_table_dirty || !g_table_visible.load();
     std::vector<ControlLine> lines;
     if (refresh) {
@@ -1001,7 +1029,8 @@ void AddRows(X86Context& ctx, uint32_t screen, int section) {
     g_window = Window{screen, section, {}, 0};
     g_waiting = 0;
     g_tap_row = 0;  // a finger still down from the screen before: its row is not this screen's
-    const std::vector<Row>& rows = Rows();
+    const auto rows = Rows();
+    g_window.displayed = rows;
     // Publish the complete first frame before kAddWidget draws any rows.
     // The first focused widget will replace the provisional selection.
     if (section == kGameplaySection && !rows.empty()) {
@@ -1047,7 +1076,7 @@ void AddRows(X86Context& ctx, uint32_t screen, int section) {
 // Up or Down past the widgets' rows scrolls them, the cursor to the next row the cursor stops on; false leaves the
 // message to the screen
 bool Scroll(X86Context& ctx, uint32_t screen, int step) {
-    const std::vector<Row>& rows = Rows();
+    const auto rows = Rows();
     size_t shown = g_window.widgets.size();
     if (screen != g_window.screen || rows.size() <= shown) return false;
     size_t at = 0;

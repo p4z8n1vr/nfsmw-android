@@ -66,6 +66,10 @@ struct Options {
     std::string language = "int";  // one of kLanguages
     std::map<std::string, std::string> keys;  // action id to key names, absent is the default
     std::map<std::string, std::string> pad;   // action id to a controller's input, absent is SDL's mapping
+
+    // Keep the user's manual preference while SunSet controls the time of day.
+    bool SunSetActive() const;
+    bool NightMode() const { return night_mode && !SunSetActive(); }
 };
 Options& Opt();
 // the language setting as this run started, the language the game boots in

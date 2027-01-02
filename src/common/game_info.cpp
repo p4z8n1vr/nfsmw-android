@@ -7,6 +7,7 @@
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
 #include "common/pad_binds.h"
+#include "sunset_config.h"
 
 namespace game {
 
@@ -76,6 +77,10 @@ void Save(void* table) {
 Options& Opt() {
     static Options o;
     return o;
+}
+
+bool Options::SunSetActive() const {
+    return texture_packs && sunset::Get() != nullptr;
 }
 
 const std::string& BootLanguage() {

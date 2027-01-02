@@ -121,11 +121,12 @@ void ApplyGraphicsSwitches() {
     sunset::WeatherState weather;
     const auto* cfg=sunset::Get();
     // Match the atmosphere scope, including its frozen state behind the pause menu.
+    const bool manual_night = Opt().NightMode();
     const bool dynamic=cfg && cfg->dynamic_lights && Opt().texture_packs &&
-        !Opt().night_mode && Racing() && sunset::ReadWeather(weather);
+        Racing() && sunset::ReadWeather(weather);
     const auto lighting=dynamic?sunset::LocalLightParams(weather):sunset::WeatherVector{};
     const bool sunset_lights = dynamic && lighting[3] == 1.f;
-    g_vehicle_night = sunset_lights ? weather.world_lights : Opt().night_mode;
+    g_vehicle_night = sunset_lights ? weather.world_lights : manual_night;
     const bool night_shadows_off = sunset_lights && g_vehicle_night && cfg->disable_night_shadows;
     static int last_light=-1,last_shadow=-1;
     if(sunset_lights && (last_light!=int(g_vehicle_night)||last_shadow!=int(night_shadows_off))){
@@ -157,11 +158,11 @@ void ApplyGraphicsSwitches() {
     static const float kSkyDayMidday[4] = {0.9723f, 0.9900f, 1.1000f, 1.0f};
     static const float kSkyDaySunset[4] = {0.95858f, 1.0700f, 1.1150f, 1.0f};
     static const float kSkyNight[4] = {0.10f, 0.15f, 0.32f, 1.0f};
-    const float* midday = Opt().night_mode ? kSkyNight : kSkyDayMidday;
-    const float* sunset = Opt().night_mode ? kSkyNight : kSkyDaySunset;
+    const float* midday = manual_night ? kSkyNight : kSkyDayMidday;
+    const float* sunset = manual_night ? kSkyNight : kSkyDaySunset;
     std::memcpy(kernel::HostPtr(kSkyMidday), midday, sizeof(kSkyNight));
     std::memcpy(kernel::HostPtr(kSkySunset), sunset, sizeof(kSkyNight));
-    kernel::G<uint8_t>(kHorizonHaze) = Opt().night_mode ? 0 : 1;
+    kernel::G<uint8_t>(kHorizonHaze) = manual_night ? 0 : 1;
     kernel::W32(kHeadlightBeamColor, g_vehicle_night?
         (sunset_lights?sunset::HeadlightBeamColor(cfg->headlights,lighting[2]):0x48FFF4D8u):
         0x80ccccccu);
@@ -529,7 +530,7 @@ X86_FUNC(sub_000C1BD0) {
     // The SunSet scope covers the Visual Look pass at 0xD22C1.
     // Use the same ramp as manual Night Mode, including during a paused race.
     const auto* atmosphere = sunset::CurrentAtmosphere();
-    const float night = game::Opt().night_mode ? 1.f : (atmosphere ? atmosphere->night_blend : 0.f);
+    const float night = game::Opt().NightMode() ? 1.f : (atmosphere ? atmosphere->night_blend : 0.f);
     const bool yellow = game::Opt().yellow_tint;
     if (yellow && night == 0.f) return __imp__sub_000C1BD0(ctx, base);
     uint32_t tint = ctx.ecx + 0xA0;
@@ -551,8 +552,8 @@ X86_FUNC(sub_000CDA40) {
     const auto* cfg=sunset::Get();
     sunset::WeatherState weather;
     const bool active=cfg && cfg->post_effects && game::Opt().texture_packs &&
-        !game::Opt().night_mode && game::Racing() && sunset::ReadWeather(weather);
-    if(!active && !game::Opt().night_mode)return __imp__sub_000CDA40(ctx,base);
+        game::Racing() && sunset::ReadWeather(weather);
+    if(!active && !game::Opt().NightMode())return __imp__sub_000CDA40(ctx,base);
     const uint32_t obj=ctx.ecx;
     if(!obj || obj>0xfffffe8bu || !mem::IsCommitted(obj+0x170) ||
        !mem::IsCommitted(obj+0x173))return __imp__sub_000CDA40(ctx,base);
@@ -578,7 +579,7 @@ X86_EXTERN_FUNC(__imp__sub_000D5AB0);
 X86_FUNC(sub_000D5AB0) {
     const auto* atmosphere = sunset::CurrentAtmosphere();
     const bool native_celestial = atmosphere && sunset::SkyTexturesReady() && sunset::CelestialPipelineReady();
-    if (game::Opt().night_mode || native_celestial || (atmosphere && atmosphere->suppress_glare)) {
+    if (game::Opt().NightMode() || native_celestial || (atmosphere && atmosphere->suppress_glare)) {
         ctx.esp += 4;
         return;
     }
@@ -593,7 +594,7 @@ X86_FUNC(sub_000D5CA0) {
         static bool logged = false;
         if (!logged) { logged = true; LOGR("sunset: celestial native discs active; original sun pass suppressed"); }
     }
-    if (game::Opt().night_mode || native_celestial || (atmosphere && !atmosphere->sun_visible)) {
+    if (game::Opt().NightMode() || native_celestial || (atmosphere && !atmosphere->sun_visible)) {
         ctx.esp += 4;
         return;
     }
@@ -708,7 +709,7 @@ X86_FUNC(sub_00244B70) {
         }
         return __imp__sub_00244B70(ctx, base);
     }
-    if (!game::Opt().night_mode || kernel::R32(ctx.esp) == kSkyLoopReturn) return __imp__sub_00244B70(ctx, base);
+    if (!game::Opt().NightMode() || kernel::R32(ctx.esp) == kSkyLoopReturn) return __imp__sub_00244B70(ctx, base);
     static const float kNight[3] = {0.10f, 0.15f, 0.32f};
     float saved[3];
     for (int i = 0; i < 3; i++) {

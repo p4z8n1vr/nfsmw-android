@@ -44,7 +44,7 @@ Open **Most Wanted Mods Loader**, choose **Install from file** and select a supp
 
 The loader supports compatible add-on cars, replacement cars and texture packs. To use **NFSMW ReTex 2.02** with **NFSMW SunSet 1.15.2**, install both original archives in either order and enable **Texture Packs**. ReTex takes priority where the two packs replace the same texture. The loader lists ReTex flare settings separately so you can remove them independently.
 
-SunSet support is experimental. Leave **Night Mode** off for the day and night cycle. The Android renderer uses SunSet weather for rain and wet roads, lights windows and signs using texture masks, and uses matching ReTex normal and specular maps on supported surfaces. Some PC textures have no Xbox equivalent. Windows plugins do not run on Android.
+SunSet support is experimental. When SunSet is active, its day and night cycle takes over and **Night Mode** disappears from Graphics. Turning off **Texture Packs** or removing SunSet restores your previous **Night Mode** setting. The Android renderer uses SunSet weather for rain and wet roads, lights windows and signs using texture masks, and uses matching ReTex normal and specular maps on supported surfaces. Some PC textures have no Xbox equivalent. Windows plugins do not run on Android.
 
 ## Credits
 

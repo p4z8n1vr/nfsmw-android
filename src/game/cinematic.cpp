@@ -989,8 +989,8 @@ X86_FUNC(sub_000D8720) {
         const bool active = world && host::Foreground() && !app::MenuOpen() && !game::ReplayActive() &&
             mem::IsCommitted(kPauseDepth) && kernel::R32(kPauseDepth) == 0;
         sunset::WeatherFrame(active, game::g_focus_pauses.load());
-        // Keep the frozen atmosphere behind the pause menu. Manual NIGHT MODE takes precedence.
-        atmosphere_enabled = world && game::Opt().texture_packs && !game::Opt().night_mode;
+        // Keep the frozen SunSet atmosphere behind the pause menu.
+        atmosphere_enabled = world && game::Opt().texture_packs;
     }
     sunset::BeginAtmosphereFrame(atmosphere_enabled);
     struct EndAtmosphere { ~EndAtmosphere() { sunset::EndAtmosphereFrame(); } } end_atmosphere;
